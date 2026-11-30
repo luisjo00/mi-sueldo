@@ -128,6 +128,13 @@
       if (r.ok) ponerDispositivo(r.dispositivo);
       return r;
     },
+    // Fotos de las tareas.
+    evidencias: (desde) => rpc('ms_evidencias', { p_token: token, p_desde: desde }),
+    subirFoto: (tareaId, foto) => rpc('ms_evidencia_subir', { p_token: token, p_tarea: tareaId, p_foto: foto }),
+    foto: (id) => rpc('ms_foto', { p_token: token, p_id: id }),
+    calificar: (id, pct, criterios, comentario) =>
+      rpc('ms_calificar', { p_token: token, p_id: id, p_pct: pct, p_criterios: criterios, p_comentario: comentario }),
+    marcarVistas: (ids) => rpc('ms_evidencia_vista', { p_token: token, p_ids: ids }),
     async cerrarTodo() {
       const r = await rpc('ms_cerrar_todo', { p_token: token });
       if (r.ok) ponerDispositivo(r.dispositivo);

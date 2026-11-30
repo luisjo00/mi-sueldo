@@ -74,14 +74,33 @@
   // cumplidasIds: ids de las tareas que sí cumplió. ahorroDeseado: lo que decide ahorrar.
   // Bonos y multas pendientes (nino.ajustes) entran en este pago. El diezmo sale de todo lo ganado.
   // Una multa nunca deja el pago por debajo de cero: lo que no alcanza a descontarse se pierde.
-  function calcularPago(nino, cumplidasIds, ahorroDeseado) {
+  //
+  // Con `evid` (lista de fotos calificadas), las tareas se pagan por foto: cada tarea de cada día de
+  // lunes a sábado vale sueldo ÷ (días del periodo × tareas), por el porcentaje que le diste. Un día
+  // sin foto o sin calificar vale 0. Las tareas extra pagan su valor por el porcentaje.
+  function calcularPago(nino, cumplidasIds, ahorroDeseado, evid) {
     const hechas = cumplidasIds || [];
     const regulares = nino.tareas.filter((t) => !esExtra(t));
-    const extras = nino.tareas.filter(esExtra).filter((t) => hechas.includes(t.id));
-    const total = regulares.length;
-    const cumplidas = regulares.filter((t) => hechas.includes(t.id)).length;
-    const base = total === 0 ? nino.sueldo : redondear((nino.sueldo * cumplidas) / total, 100);
-    const porExtras = sumar(extras, 'bono');
+    const conFotos = Array.isArray(evid);
+    const total = conFotos ? regulares.length * periodo(nino).diasHabiles : regulares.length;
+    let cumplidas, base, porExtras, extrasHechas;
+    let porTarea = [];
+    let extrasDetalle = [];
+    let pendientes = 0;
+    if (conFotos) {
+      const f = fotosDelPeriodo(nino, evid);
+      porTarea = f.porTarea; extrasDetalle = f.extras; pendientes = f.pendientes.length;
+      cumplidas = f.normales.length;
+      base = regulares.length === 0 ? nino.sueldo : redondear(sumar(porTarea, 'exacto'), 100);
+      porExtras = sumar(extrasDetalle, 'valor');
+      extrasHechas = extrasDetalle.length;
+    } else {
+      const extras = nino.tareas.filter(esExtra).filter((t) => hechas.includes(t.id));
+      cumplidas = regulares.filter((t) => hechas.includes(t.id)).length;
+      base = total === 0 ? nino.sueldo : redondear((nino.sueldo * cumplidas) / total, 100);
+      porExtras = sumar(extras, 'bono');
+      extrasHechas = extras.length;
+    }
     const ajustes = nino.ajustes || [];
     const bonos = sumar(ajustes.filter((a) => a.tipo === 'bono'), 'monto');
     const multasPendientes = sumar(ajustes.filter((a) => a.tipo === 'multa'), 'monto');
@@ -95,10 +114,62 @@
       : Number.isFinite(nino.ahorroPropuesto) ? nino.ahorroPropuesto : nino.ahorroSugerido;
     ahorro = Math.max(0, Math.min(Math.round(ahorro), maxAhorro));
     return {
-      sueldoBase: nino.sueldo, tareasTotal: total, tareasCumplidas: cumplidas, extrasHechas: extras.length,
+      sueldoBase: nino.sueldo, tareasTotal: total, tareasCumplidas: cumplidas, extrasHechas,
+      conFotos, porTarea, extrasDetalle, pendientes,
       base, porExtras, bonos, multas, multasPendientes,
       ganado, diezmo, ahorro, maxAhorro, libre: ganado - diezmo - ahorro,
     };
+  }
+
+  // ---------- Tareas con foto ----------
+  const DIAS_HABILES_SEMANA = 6;                            // lunes a sábado
+  const esHabil = (fecha) => parseFecha(fecha).getDay() !== 0;
+  // El periodo que se paga en nino.proximoPago: los 7 (o 28) días que terminan ese sábado.
+  function periodo(nino) {
+    const dias = diasFrecuencia(nino);
+    const fin = nino.proximoPago || hoy();
+    return { inicio: sumarDias(fin, -(dias - 1)), fin, diasHabiles: (dias / 7) * DIAS_HABILES_SEMANA };
+  }
+  // Lo que vale una tarea normal en un día, al 100%.
+  function valorTareaDia(nino) {
+    const n = nino.tareas.filter((t) => !esExtra(t)).length;
+    return n ? nino.sueldo / (periodo(nino).diasHabiles * n) : 0;
+  }
+  // Dinero que le da una foto calificada.
+  function valorEvidencia(nino, e) {
+    if (!e || e.pct == null) return 0;
+    if (e.extra) {
+      const t = nino.tareas.find((x) => x.id === e.tareaId);
+      return t ? Math.round((Number(t.bono) * e.pct) / 100) : 0;
+    }
+    return Math.round((valorTareaDia(nino) * e.pct) / 100);
+  }
+  // Dinero que le dieron las fotos calificadas de un día.
+  function dineroDelDia(nino, evid, fecha) {
+    return (evid || []).filter((e) => e.nino === nino.id && e.fecha === fecha && e.pct != null)
+      .filter((e) => e.extra || esHabil(fecha))
+      .reduce((s, e) => s + valorEvidencia(nino, e), 0);
+  }
+  // Fotos del periodo actual, agrupadas para el pago.
+  function fotosDelPeriodo(nino, evid) {
+    const p = periodo(nino);
+    const del = (evid || []).filter((e) => e.nino === nino.id && e.fecha >= p.inicio && e.fecha <= p.fin);
+    const regulares = nino.tareas.filter((t) => !esExtra(t));
+    const ids = new Set(regulares.map((t) => t.id));
+    const valor = valorTareaDia(nino);
+    const normales = del.filter((e) => !e.extra && e.pct != null && ids.has(e.tareaId) && esHabil(e.fecha));
+    const porTarea = regulares.map((t) => {
+      const es = normales.filter((e) => e.tareaId === t.id);
+      const exacto = es.reduce((s, e) => s + (valor * e.pct) / 100, 0);
+      return { id: t.id, nombre: t.nombre, dias: es.length, pct: Math.round(sumar(es, 'pct') / p.diasHabiles), exacto };
+    });
+    const extras = nino.tareas.filter(esExtra).map((t) => {
+      const es = del.filter((e) => e.extra && e.tareaId === t.id && e.pct != null);
+      if (!es.length) return null;
+      const pct = Math.max(...es.map((e) => e.pct));
+      return { id: t.id, nombre: t.nombre, bono: Number(t.bono), pct, valor: redondear((Number(t.bono) * pct) / 100, 100) };
+    }).filter(Boolean);
+    return { periodo: p, normales, porTarea, extras, pendientes: del.filter((e) => e.pct == null) };
   }
 
   // ---------- Lo que un niño puede cambiar de su propia cuenta ----------
@@ -331,21 +402,26 @@
   }
 
   // ---------- Operaciones (modifican el estado y devuelven el movimiento) ----------
-  function registrarPago(state, ninoId, { fecha, cumplidasIds, ahorro, nota }) {
+  function registrarPago(state, ninoId, { fecha, cumplidasIds, ahorro, nota, evid }) {
     const nino = buscarNino(state, ninoId);
-    const c = calcularPago(nino, cumplidasIds || [], ahorro);
+    const c = calcularPago(nino, cumplidasIds || [], ahorro, evid);
     const mov = {
       id: uid(), ninoId, fecha: fecha || hoy(), tipo: 'pago', nota: nota || '',
       sueldoBase: c.sueldoBase, ganado: c.ganado, diezmo: c.diezmo, ahorro: c.ahorro, libre: c.libre,
       base: c.base, porExtras: c.porExtras, bonos: c.bonos, multas: c.multas,
       ajustes: (nino.ajustes || []).map((a) => ({ tipo: a.tipo, monto: a.monto, motivo: a.motivo })),
-      tareas: nino.tareas.map((t) => Object.assign(
-        { nombre: t.nombre, cumplida: (cumplidasIds || []).includes(t.id) }, esExtra(t) ? { extra: Number(t.bono) } : {})),
+      tareas: c.conFotos
+        // Con fotos: el promedio de cada tarea en el periodo (un día sin foto cuenta 0%).
+        ? c.porTarea.map((t) => ({ nombre: t.nombre, pct: t.pct, dias: t.dias, cumplida: t.pct >= 80 }))
+          .concat(c.extrasDetalle.map((x) => ({ nombre: x.nombre, extra: x.bono, pct: x.pct, cumplida: x.pct >= 50 })))
+        : nino.tareas.map((t) => Object.assign(
+          { nombre: t.nombre, cumplida: (cumplidasIds || []).includes(t.id) }, esExtra(t) ? { extra: Number(t.bono) } : {})),
     };
     state.movimientos.push(mov);
     // Empieza un periodo nuevo: tareas sin marcar, sin ahorro propuesto y sin bonos ni multas pendientes.
     // Las tareas extra que ya se pagaron desaparecen; las que no se hicieron siguen disponibles.
-    nino.tareas = nino.tareas.filter((t) => !(esExtra(t) && (cumplidasIds || []).includes(t.id)));
+    const extrasPagadas = c.conFotos ? c.extrasDetalle.map((x) => x.id) : (cumplidasIds || []);
+    nino.tareas = nino.tareas.filter((t) => !(esExtra(t) && extrasPagadas.includes(t.id)));
     for (const t of nino.tareas) t.hecha = false;
     nino.ahorroPropuesto = null;
     nino.ajustes = [];
@@ -463,7 +539,7 @@
     const l = [`*Comprobante de pago · ${nino ? nino.nombre : ''}*`, fechaLarga(mov.fecha), ''];
     if (mov.tareas && mov.tareas.length) {
       l.push('Tareas:');
-      for (const t of mov.tareas) l.push(`${t.cumplida ? '✅' : '❌'} ${t.nombre}${t.extra ? ` (extra ${dinero(t.extra)})` : ''}`);
+      for (const t of mov.tareas) l.push(`${t.pct != null ? `${t.pct}% ·` : t.cumplida ? '✅' : '❌'} ${t.nombre}${t.extra ? ` (extra ${dinero(t.extra)})` : ''}`);
       l.push('');
     }
     const ajustes = mov.ajustes || [];
@@ -486,7 +562,8 @@
 
   root.Logic = {
     DIEZMO, hoy, sumarDias, proximoSabado, uid, diasFrecuencia, estadoInicial, agregarNino, buscarNino,
-    movimientosDe, calcularPago, esExtra, logros, hechasDe, pagosDeLaSemana, billetes, recordatorioIcs,
+    movimientosDe, calcularPago, esExtra, logros, hechasDe, esHabil, periodo, valorTareaDia, valorEvidencia,
+    dineroDelDia, fotosDelPeriodo, pagosDeLaSemana, billetes, recordatorioIcs,
     mesesDe, nombreMes, resumenMes, textoResumenMes, accionNino, resumen, registrarPago, registrarRetiro, registrarAbono,
     resolverRetiro, simularAhorro, semanasParaMeta, serieAhorro, bolsillos,
     aplicarInteres, interesYaAplicado, eliminarMovimiento, dinero, fechaLarga, fechaCorta,

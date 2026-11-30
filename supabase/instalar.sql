@@ -13,6 +13,8 @@
 --     15 minutos; si vuelve a pasar, 1 hora; después, 4 horas cada vez.
 --   * El PIN del administrador tiene 6 números; los de los niños, de 4 a 6.
 --   * Una copia diaria de los datos queda en ms_historial (90 días).
+--   * Fotos de las tareas (ms_evidencia): solo se toman con la cámara en el momento; la fecha y la
+--     hora las pone el servidor. Las fotos se borran a los 14 días; la calificación queda.
 --   * Ojo: Supabase activa "safeupdate" en las llamadas de la app; todo DELETE o UPDATE dentro de
 --     estas funciones necesita un WHERE (aunque sea "where true") o falla.
 --
@@ -64,9 +66,27 @@ alter table public.ms_familia enable row level security;
 alter table public.ms_pin enable row level security;
 alter table public.ms_dispositivo enable row level security;
 alter table public.ms_sesion enable row level security;
+create table if not exists public.ms_evidencia (          -- foto y calificación de una tarea de un día
+  id bigint generated always as identity primary key,
+  nino text not null,
+  tarea_id text not null,
+  tarea_nombre text not null,
+  extra boolean not null default false,
+  fecha date not null,                                   -- día en Colombia, puesto por el servidor
+  enviada timestamptz not null default now(),
+  foto text,                                             -- JPEG en base64; se borra a los 14 días
+  pct int check (pct between 0 and 100),                 -- calificación; null = sin revisar
+  criterios jsonb,
+  comentario text,
+  calificada timestamptz,
+  vista boolean not null default false,                  -- el niño ya vio su calificación
+  unique (nino, tarea_id, fecha)
+);
+
 alter table public.ms_historial enable row level security;
-revoke all on public.ms_familia, public.ms_pin, public.ms_dispositivo, public.ms_sesion, public.ms_historial
-  from anon, authenticated;
+alter table public.ms_evidencia enable row level security;
+revoke all on public.ms_familia, public.ms_pin, public.ms_dispositivo, public.ms_sesion, public.ms_historial,
+  public.ms_evidencia from anon, authenticated;
 
 -- Versiones anteriores de las funciones (pedían el PIN en cada llamada): se retiran.
 drop function if exists public.ms_perfiles();
@@ -459,6 +479,111 @@ begin
   return jsonb_build_object('ok', true, 'dispositivo', public.ms_dispositivo_nuevo());
 end $$;
 
+-- ---------------------------------------------------------------- Fotos de las tareas
+create or replace function public.ms_hoy() returns date
+language sql stable set search_path = public, extensions as $$
+  select (now() at time zone 'America/Bogota')::date;
+$$;
+
+-- Un niño envía la foto de una tarea de hoy. La foto llega tomada con la cámara en ese momento; aquí
+-- se fija la fecha y la hora. Las tareas normales son de lunes a sábado; las extra, cualquier día.
+-- Mientras no esté calificada se puede repetir; ya calificada, no.
+create or replace function public.ms_evidencia_subir(p_token text, p_tarea text, p_foto text) returns jsonb
+language plpgsql security definer set search_path = public, extensions as $$
+declare
+  v_perfil text := public.ms_sesion_perfil(p_token);
+  v_tarea jsonb;
+  v_extra boolean;
+  v_hoy date := public.ms_hoy();
+  v_prev public.ms_evidencia;
+begin
+  if v_perfil is null or v_perfil = 'admin' then return jsonb_build_object('ok', false, 'error', 'sesion'); end if;
+  select t into v_tarea
+  from public.ms_familia f, jsonb_array_elements(f.estado->'ninos') n, jsonb_array_elements(n->'tareas') t
+  where f.id = 1 and n->>'id' = v_perfil and t->>'id' = p_tarea;
+  if v_tarea is null then return jsonb_build_object('ok', false, 'error', 'tarea'); end if;
+  v_extra := coalesce((v_tarea->>'bono')::numeric, 0) > 0;
+  if not v_extra and extract(isodow from v_hoy) = 7 then return jsonb_build_object('ok', false, 'error', 'domingo'); end if;
+  if p_foto is null or length(p_foto) > 700000 or p_foto !~ '^data:image/jpeg;base64,[A-Za-z0-9+/=]+$' then
+    return jsonb_build_object('ok', false, 'error', 'foto');
+  end if;
+  select * into v_prev from public.ms_evidencia
+  where nino = v_perfil and tarea_id = p_tarea and fecha = v_hoy for update;
+  if found and v_prev.pct is not null then return jsonb_build_object('ok', false, 'error', 'calificada'); end if;
+  -- Las fotos de más de 14 días se borran (la calificación se conserva).
+  update public.ms_evidencia set foto = null where foto is not null and enviada < now() - interval '14 days';
+  insert into public.ms_evidencia (nino, tarea_id, tarea_nombre, extra, fecha, foto)
+  values (v_perfil, p_tarea, left(coalesce(v_tarea->>'nombre', ''), 80), v_extra, v_hoy, p_foto)
+  on conflict (nino, tarea_id, fecha) do update
+    set foto = excluded.foto, enviada = now(), tarea_nombre = excluded.tarea_nombre, vista = false;
+  return jsonb_build_object('ok', true, 'fecha', v_hoy);
+end $$;
+
+-- Lista de fotos y calificaciones (sin las fotos): el administrador ve todas; un niño, las suyas.
+create or replace function public.ms_evidencias(p_token text, p_desde date) returns jsonb
+language plpgsql security definer set search_path = public, extensions as $$
+declare v_perfil text := public.ms_sesion_perfil(p_token);
+begin
+  if v_perfil is null then return jsonb_build_object('ok', false, 'error', 'sesion'); end if;
+  return jsonb_build_object('ok', true, 'hoy', public.ms_hoy(), 'lista', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'id', id, 'nino', nino, 'tareaId', tarea_id, 'tarea', tarea_nombre, 'extra', extra, 'fecha', fecha,
+      'enviada', enviada, 'pct', pct, 'criterios', criterios, 'comentario', comentario, 'calificada', calificada,
+      'vista', vista, 'conFoto', foto is not null) order by fecha, id)
+    from public.ms_evidencia
+    where (v_perfil = 'admin' or nino = v_perfil)
+      and fecha >= greatest(coalesce(p_desde, public.ms_hoy() - 60), public.ms_hoy() - 400)), '[]'::jsonb));
+end $$;
+
+-- Una foto: el administrador, cualquiera; un niño, solo las suyas.
+create or replace function public.ms_foto(p_token text, p_id bigint) returns jsonb
+language plpgsql security definer set search_path = public, extensions as $$
+declare
+  v_perfil text := public.ms_sesion_perfil(p_token);
+  e public.ms_evidencia;
+begin
+  if v_perfil is null then return jsonb_build_object('ok', false, 'error', 'sesion'); end if;
+  select * into e from public.ms_evidencia where id = p_id and (v_perfil = 'admin' or nino = v_perfil);
+  if not found then return jsonb_build_object('ok', false, 'error', 'id'); end if;
+  return jsonb_build_object('ok', true, 'foto', e.foto);
+end $$;
+
+-- Calificar (o corregir la calificación de) una foto. Solo el administrador.
+create or replace function public.ms_calificar(p_token text, p_id bigint, p_pct int, p_criterios jsonb, p_comentario text)
+returns jsonb
+language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if public.ms_sesion_perfil(p_token) is distinct from 'admin' then
+    return jsonb_build_object('ok', false, 'error', 'sesion');
+  end if;
+  if p_pct is null or p_pct < 0 or p_pct > 100
+     or (p_criterios is not null and (jsonb_typeof(p_criterios) <> 'array' or jsonb_array_length(p_criterios) > 30))
+     or length(coalesce(p_comentario, '')) > 200 then
+    return jsonb_build_object('ok', false, 'error', 'datos');
+  end if;
+  update public.ms_evidencia
+  set pct = p_pct, criterios = p_criterios, comentario = nullif(btrim(coalesce(p_comentario, '')), ''),
+      calificada = now(), vista = false
+  where id = p_id;
+  if not found then return jsonb_build_object('ok', false, 'error', 'id'); end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- El niño ya vio estas calificaciones.
+create or replace function public.ms_evidencia_vista(p_token text, p_ids jsonb) returns jsonb
+language plpgsql security definer set search_path = public, extensions as $$
+declare v_perfil text := public.ms_sesion_perfil(p_token);
+begin
+  if v_perfil is null or v_perfil = 'admin' then return jsonb_build_object('ok', false, 'error', 'sesion'); end if;
+  if jsonb_typeof(p_ids) is distinct from 'array' or jsonb_array_length(p_ids) > 500 then
+    return jsonb_build_object('ok', false, 'error', 'datos');
+  end if;
+  update public.ms_evidencia set vista = true
+  where nino = v_perfil and id in (select (x #>> '{}')::bigint from jsonb_array_elements(p_ids) x
+                                   where jsonb_typeof(x) = 'number');
+  return jsonb_build_object('ok', true);
+end $$;
+
 -- ---------------------------------------------------------------- Permisos
 -- Primero se le quita todo a todos en cada función ms_*; después la app (rol anon) recibe solo las suyas.
 do $$
@@ -483,5 +608,10 @@ grant execute on function public.ms_poner_pin(text, text, text, text) to anon;
 grant execute on function public.ms_poner_codigo(text, text) to anon;
 grant execute on function public.ms_salir(text) to anon;
 grant execute on function public.ms_cerrar_todo(text) to anon;
+grant execute on function public.ms_evidencia_subir(text, text, text) to anon;
+grant execute on function public.ms_evidencias(text, date) to anon;
+grant execute on function public.ms_foto(text, bigint) to anon;
+grant execute on function public.ms_calificar(text, bigint, int, jsonb, text) to anon;
+grant execute on function public.ms_evidencia_vista(text, jsonb) to anon;
 
 notify pgrst, 'reload schema';

@@ -18,6 +18,18 @@
     tieneCodigo: true,  // si ya existe el código de familia
   };
   let alConfirmar = null;
+  let evid = [];        // fotos de tareas (sin la imagen) de los últimos 60 días
+  const fotos = {};     // imágenes ya descargadas, por id
+  let camara = null;    // cámara abierta
+  let fotoTomada = null;
+  const calc = (n, ahorro) => L.calcularPago(n, [], ahorro, evid);
+
+  function cargarEvid() {
+    if (!ui.sesion || ui.debePin) return Promise.resolve();
+    return S.evidencias(L.sumarDias(L.hoy(), -60)).then((r) => {
+      if (r.ok) { evid = r.lista; if (!$modal.innerHTML || !$modal.querySelector('video')) render(); }
+    }).catch(() => {});
+  }
 
   function guardar() {
     S.guardar(state).catch((e) => {
@@ -41,6 +53,7 @@
     conPin = r.conPin || [];
     if (r.rol === 'admin' && !r.debePin) ui.tieneCodigo = Boolean(r.tieneCodigo);
     tocar();
+    cargarEvid();
   }
 
   // El administrador sale solo tras 10 minutos sin tocar la app.
@@ -228,6 +241,7 @@
       <div class="fila"><button class="btn plano" data-a="ajustes">Ajustes</button><button class="btn plano" data-a="salir">Salir</button></div>
     </header>
     <main>
+      ${bloqueRevisar()}
       ${bloqueDiaDePago()}
       <section class="tarjeta total">
         <p class="suave">Dinero que les tienes guardado</p>
@@ -273,6 +287,264 @@
     </main>`;
   }
 
+  // ---------- Fotos de las tareas ----------
+  const horaDe = (iso) => new Date(iso).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' });
+  function fotosDeHoy(n, normales) {
+    const hoy = L.hoy();
+    if (!L.esHabil(hoy)) return 'Domingo: sin tareas diarias';
+    const hoyFotos = evid.filter((e) => e.nino === n.id && e.fecha === hoy && !e.extra).length;
+    return `Fotos de hoy: ${hoyFotos} de ${normales.length}`;
+  }
+
+  // Aviso en el inicio del administrador: fotos que esperan calificación.
+  function bloqueRevisar() {
+    const pend = evid.filter((e) => e.pct == null);
+    const hayTareas = state.ninos.some((n) => n.tareas.length);
+    if (!pend.length) {
+      if (!hayTareas) return '';
+      return `<p class="suave centrado">📷 No hay fotos por revisar.${evid.length ? ' <button class="enlace" data-a="revisar">Ver las calificadas</button>' : ''}</p>`;
+    }
+    return `
+      <section class="tarjeta revisar-aviso">
+        <div class="fila entre"><strong>📷 ${pend.length} ${pend.length === 1 ? 'foto por revisar' : 'fotos por revisar'}</strong>
+          <button class="btn primario" data-a="revisar">Revisar</button></div>
+      </section>`;
+  }
+
+  // Pantalla de revisión: cada foto con sus criterios, el porcentaje y cuánto dinero representa.
+  function tarjetaEvidencia(e) {
+    const n = L.buscarNino(state, e.nino);
+    if (!n) return '';
+    const t = n.tareas.find((x) => x.id === e.tareaId);
+    const criterios = (t && t.criterios) || [];
+    const marcados = e.criterios || (e.pct == null ? criterios : []);
+    const pct = e.pct != null ? e.pct : 100;
+    const maximo = e.extra ? Number(t ? t.bono : 0) : L.valorTareaDia(n);
+    return `
+      <form data-form="calificar" data-id="${e.id}" class="tarjeta evidencia${e.pct != null ? ' calificada' : ''}" style="--color:${esc(n.color)}">
+        <div class="fila entre">
+          <div class="fila">${avatar(n)}<div><strong>${esc(n.nombre)}</strong>
+            <p class="suave">${esc(e.tarea)}${e.extra ? ' <span class="extra">extra</span>' : ''}</p></div></div>
+          <p class="suave derecha">${esc(L.fechaCorta(e.fecha))}<br>${esc(horaDe(e.enviada))}</p>
+        </div>
+        ${e.conFoto ? `<img class="foto" data-foto="${e.id}" alt="Foto de ${esc(e.tarea)} de ${esc(n.nombre)}">`
+          : '<p class="suave">La foto ya se borró (se guardan 14 días).</p>'}
+        ${criterios.length ? `
+        <fieldset><legend>¿Qué cumple?</legend>
+          ${criterios.map((c) => `<label class="casilla"><input type="checkbox" name="criterio" value="${esc(c)}"${marcados.includes(c) ? ' checked' : ''}> ${esc(c)}</label>`).join('')}
+        </fieldset>` : '<p class="suave">Esta tarea no tiene criterios; puedes agregarlos en Ver cuenta → Tareas.</p>'}
+        <label>Porcentaje
+          <input name="pct" type="number" min="0" max="100" step="5" inputmode="numeric" value="${pct}" required></label>
+        <p class="valor-foto" data-maximo="${maximo}">${valorTexto(maximo, pct)}</p>
+        <label>Comentario para ${esc(n.nombre)} (opcional)<input name="comentario" maxlength="200" value="${esc(e.comentario || '')}"></label>
+        <button class="btn primario">${e.pct != null ? 'Corregir calificación' : 'Calificar'}</button>
+      </form>`;
+  }
+  const valorTexto = (maximo, pct) => `Vale hasta ${$(maximo)} · con ${pct}%: <strong>${$(Math.round((maximo * pct) / 100))}</strong>`;
+
+  function vistaRevisar() {
+    const pend = evid.filter((e) => e.pct == null).sort((a, b) => (a.enviada < b.enviada ? -1 : 1));
+    const hechas = evid.filter((e) => e.pct != null).sort((a, b) => (a.calificada < b.calificada ? 1 : -1)).slice(0, 15);
+    return `
+    <header class="barra"><h1 class="marca chica">Revisar fotos</h1>
+      <div class="fila"><button class="btn plano" data-a="actualizar">Actualizar</button><button class="btn plano" data-a="inicio">← Inicio</button></div></header>
+    <main>
+      ${pend.length ? pend.map(tarjetaEvidencia).join('') : '<p class="suave centrado">No hay fotos por revisar. 🎉</p>'}
+      ${hechas.length ? `
+      <details class="tarjeta">
+        <summary>Calificadas hace poco (${hechas.length})</summary>
+        <div class="lista-evidencias">${hechas.map(tarjetaEvidencia).join('')}</div>
+      </details>` : ''}
+    </main>`;
+  }
+
+  // Carga las imágenes que se ven en pantalla.
+  function cargarFotos() {
+    document.querySelectorAll('img[data-foto]:not([src])').forEach((img) => {
+      const id = Number(img.dataset.foto);
+      if (fotos[id]) { img.src = fotos[id]; return; }
+      img.setAttribute('src', '');
+      S.foto(id).then((r) => { if (r.ok && r.foto) { fotos[id] = r.foto; img.src = r.foto; } }).catch(() => {});
+    });
+  }
+
+  // Niño: aviso de calificaciones nuevas.
+  function bloqueNuevas(n) {
+    const nuevas = evid.filter((e) => e.nino === n.id && e.pct != null && !e.vista);
+    if (!nuevas.length) return '';
+    return `
+      <section class="tarjeta nuevas">
+        <h2>🔔 ${nuevas.length === 1 ? 'Tienes una calificación nueva' : `Tienes ${nuevas.length} calificaciones nuevas`}</h2>
+        <ul class="lista">${nuevas.map((e) => `
+          <li><div class="fila entre"><span><strong>${esc(e.tarea)}</strong> <span class="suave">${esc(L.fechaCorta(e.fecha))}</span></span>
+            <span><b>${e.pct}%</b> · <b class="monto mas">+${$(L.valorEvidencia(n, e))}</b></span></div>
+            ${e.comentario ? `<p class="detalle">💬 ${esc(e.comentario)}</p>` : ''}</li>`).join('')}</ul>
+        <button class="btn" data-a="vistas">Entendido</button>
+      </section>`;
+  }
+
+  // Niño: sus tareas de hoy, con la cámara.
+  function bloqueTareasHoy(n) {
+    const hoy = L.hoy();
+    const domingo = !L.esHabil(hoy);
+    const normales = n.tareas.filter((t) => !L.esExtra(t));
+    const extras = n.tareas.filter(L.esExtra);
+    if (!n.tareas.length) return '<p class="suave">Todavía no hay tareas asignadas.</p>';
+    const fila = (t) => {
+      const e = evid.find((x) => x.nino === n.id && x.tareaId === t.id && x.fecha === hoy);
+      const extra = L.esExtra(t);
+      let estado;
+      if (e && e.pct != null) {
+        estado = `<p class="estado ok">✅ ${e.pct}% · +${$(L.valorEvidencia(n, e))}</p>${e.comentario ? `<p class="detalle">💬 ${esc(e.comentario)}</p>` : ''}`;
+      } else if (e) {
+        estado = `<p class="estado espera">⏳ Enviada a las ${esc(horaDe(e.enviada))} · esperando revisión</p>
+          <button class="enlace" data-a="foto" data-id="${t.id}">Repetir la foto</button>`;
+      } else if (domingo && !extra) {
+        estado = '<p class="suave">Hoy descansas.</p>';
+      } else {
+        estado = `<button class="btn primario" data-a="foto" data-id="${t.id}">📷 Tomar foto</button>`;
+      }
+      return `<li class="tarea-hoy">
+        <div class="fila entre"><strong>${esc(t.nombre)}</strong>${extra ? `<span class="extra">extra +${$(t.bono)}</span>` : ''}</div>
+        ${(t.criterios || []).length ? `<p class="detalle">Se revisa: ${t.criterios.map(esc).join(' · ')}</p>` : ''}
+        ${estado}</li>`;
+    };
+    return `
+      <p class="suave">${domingo ? 'Hoy es domingo: no hay tareas diarias.' : `Cada tarea de hoy vale hasta ${$(L.valorTareaDia(n))}.`}
+        Toma la foto cuando termines; la cámara se abre en ese momento (no se pueden subir fotos guardadas).</p>
+      ${normales.length ? `<ul class="lista">${normales.map(fila).join('')}</ul>` : ''}
+      ${extras.length ? `<h3 class="sub">Tareas extra</h3><ul class="lista">${extras.map(fila).join('')}</ul>` : ''}`;
+  }
+
+  // Tabla de la semana: porcentaje de cada tarea por día y el dinero de cada día.
+  function bloqueSemana(n) {
+    const normales = n.tareas.filter((t) => !L.esExtra(t));
+    if (!normales.length) return '<p class="suave">Sin tareas diarias.</p>';
+    const p = L.periodo(n);
+    const hoy = L.hoy();
+    const hasta = p.fin < hoy ? p.fin : hoy;
+    let dias = [];
+    for (let f = p.inicio; f <= hasta; f = L.sumarDias(f, 1)) if (L.esHabil(f)) dias.push(f);
+    dias = dias.slice(-6);
+    if (!dias.length) return '<p class="suave">La semana todavía no empieza.</p>';
+    const celda = (t, f) => {
+      const e = evid.find((x) => x.nino === n.id && x.tareaId === t.id && x.fecha === f);
+      if (!e) return '<td class="nada" title="Sin foto">—</td>';
+      if (e.pct == null) return '<td title="Esperando revisión">⏳</td>';
+      return `<td class="${e.pct >= 80 ? 'bien' : e.pct >= 50 ? 'medio' : 'mal'}">${e.pct}%</td>`;
+    };
+    const c = calc(n);
+    return `
+      <div class="tabla-scroll"><table class="semana">
+        <thead><tr><th>Día</th>${normales.map((t) => `<th title="${esc(t.nombre)}">${esc(t.nombre.split(' ').slice(0, 2).join(' '))}</th>`).join('')}<th>Dinero</th></tr></thead>
+        <tbody>${dias.map((f) => `<tr><th>${esc(L.fechaCorta(f).split(',')[0])} ${f.slice(8)}</th>${normales.map((t) => celda(t, f)).join('')}<td class="dinero">${$(L.dineroDelDia(n, evid, f))}</td></tr>`).join('')}</tbody>
+      </table></div>
+      <p class="suave">Va ganando ${$(c.base)} por tareas en este periodo${c.pendientes ? ` · ${c.pendientes} ${c.pendientes === 1 ? 'foto espera' : 'fotos esperan'} revisión` : ''}. Un día sin foto cuenta 0%.</p>`;
+  }
+
+  // En la ventana de pago: cómo salieron las tareas del periodo.
+  function resumenFotosPago(n, c) {
+    if (!c.porTarea.length && !c.extrasDetalle.length && !c.pendientes) return '';
+    return `
+      <fieldset><legend>Tareas del periodo (por fotos)</legend>
+        <ul class="lista chica">${c.porTarea.map((t) => `<li class="fila entre"><span>${esc(t.nombre)} <span class="suave">${t.dias} de ${L.periodo(n).diasHabiles} días</span></span><b>${t.pct}% · ${$(Math.round(t.exacto))}</b></li>`).join('')}
+        ${c.extrasDetalle.map((x) => `<li class="fila entre"><span>${esc(x.nombre)} <span class="extra">extra</span></span><b>${x.pct}% · ${$(x.valor)}</b></li>`).join('')}</ul>
+        ${c.pendientes ? `<p class="error">${c.pendientes} ${c.pendientes === 1 ? 'foto está' : 'fotos están'} sin calificar: si pagas ahora cuentan 0%. <button type="button" class="enlace" data-a="revisar">Revisar primero</button></p>` : ''}
+      </fieldset>`;
+  }
+
+  // Cámara en vivo: solo deja tomar la foto en el momento.
+  function detenerCamara() {
+    if (camara) camara.getTracks().forEach((t) => t.stop());
+    camara = null; fotoTomada = null;
+  }
+  function modalCamara(tareaId) {
+    const n = state.ninos[0];
+    const t = n.tareas.find((x) => x.id === tareaId);
+    if (!t) return;
+    abrirModal(`
+      <h2>📷 ${esc(t.nombre)}</h2>
+      <p class="suave">Muestra bien la tarea terminada. La foto lleva tu nombre, la fecha y la hora.</p>
+      <div class="camara"><video id="video" autoplay playsinline muted></video><img id="vista-foto" alt="Foto tomada" hidden></div>
+      <p class="error" id="error-camara"></p>
+      <div class="fila fin">
+        <button class="btn" data-a="cerrar">Cancelar</button>
+        <button class="btn" data-a="repetir-foto" hidden>Repetir</button>
+        <button class="btn primario" data-a="tomar-foto" data-id="${t.id}">Tomar foto</button>
+        <button class="btn primario" data-a="enviar-foto" data-id="${t.id}" hidden>Enviar</button>
+      </div>`);
+    const error = (texto) => { document.getElementById('error-camara').textContent = texto; };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      error('Este navegador no deja usar la cámara. Abre la app en Chrome o Safari.');
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }, audio: false })
+      .then((s) => {
+        const video = document.getElementById('video');
+        if (!video) { s.getTracks().forEach((x) => x.stop()); return; }
+        camara = s; video.srcObject = s;
+      })
+      .catch(() => error('Necesitas permitir la cámara para enviar la foto. Revisa los permisos del navegador.'));
+  }
+  function tomarFoto(tareaId) {
+    const video = document.getElementById('video');
+    if (!video || !camara || !video.videoWidth) return;
+    const n = state.ninos[0];
+    const t = n.tareas.find((x) => x.id === tareaId);
+    const escala = Math.min(1, 960 / video.videoWidth);
+    const lienzo = document.createElement('canvas');
+    lienzo.width = Math.round(video.videoWidth * escala);
+    lienzo.height = Math.round(video.videoHeight * escala);
+    const g = lienzo.getContext('2d');
+    g.drawImage(video, 0, 0, lienzo.width, lienzo.height);
+    // Marca con nombre, tarea, fecha y hora.
+    const alto = Math.max(28, Math.round(lienzo.height * 0.06));
+    g.fillStyle = 'rgba(0,0,0,0.6)';
+    g.fillRect(0, lienzo.height - alto, lienzo.width, alto);
+    g.fillStyle = '#fff';
+    g.font = `${Math.round(alto * 0.5)}px system-ui, sans-serif`;
+    g.textBaseline = 'middle';
+    const ahora = new Date().toLocaleString('es-CO', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    g.fillText(`${n.nombre} · ${t ? t.nombre : ''} · ${ahora}`, 10, lienzo.height - alto / 2, lienzo.width - 20);
+    let calidad = 0.7;
+    fotoTomada = lienzo.toDataURL('image/jpeg', calidad);
+    while (fotoTomada.length > 650000 && calidad > 0.3) { calidad -= 0.15; fotoTomada = lienzo.toDataURL('image/jpeg', calidad); }
+    const vista = document.getElementById('vista-foto');
+    vista.src = fotoTomada; vista.hidden = false; video.hidden = true;
+    $modal.querySelector('[data-a="tomar-foto"]').hidden = true;
+    $modal.querySelector('[data-a="repetir-foto"]').hidden = false;
+    $modal.querySelector('[data-a="enviar-foto"]').hidden = false;
+  }
+  function repetirFoto() {
+    fotoTomada = null;
+    document.getElementById('vista-foto').hidden = true;
+    document.getElementById('video').hidden = false;
+    $modal.querySelector('[data-a="tomar-foto"]').hidden = false;
+    $modal.querySelector('[data-a="repetir-foto"]').hidden = true;
+    $modal.querySelector('[data-a="enviar-foto"]').hidden = true;
+  }
+  const ERRORES_FOTO = {
+    domingo: 'Hoy es domingo: no hay tareas diarias.', calificada: 'Esta tarea ya fue calificada hoy.',
+    foto: 'La foto no se pudo leer. Tómala otra vez.', tarea: 'Esa tarea ya no existe.', sesion: 'Tu sesión venció. Vuelve a entrar.',
+  };
+  function enviarFoto(tareaId) {
+    if (!fotoTomada) return;
+    const boton = $modal.querySelector('[data-a="enviar-foto"]');
+    boton.disabled = true; boton.textContent = 'Enviando…';
+    S.subirFoto(tareaId, fotoTomada).then((r) => {
+      if (!r.ok) {
+        boton.disabled = false; boton.textContent = 'Enviar';
+        document.getElementById('error-camara').textContent = ERRORES_FOTO[r.error] || 'No se pudo enviar.';
+        return;
+      }
+      cerrarModal(); aviso('Foto enviada. Te avisaremos cuando la califiquen.');
+      cargarEvid();
+    }, () => {
+      boton.disabled = false; boton.textContent = 'Enviar';
+      document.getElementById('error-camara').textContent = 'No hay conexión. Intenta de nuevo.';
+    });
+  }
+
   // Panel del día de pago: a quién le toca, cuánto efectivo tener listo y en qué billetes.
   // Se calcula con las tareas marcadas y el ahorro propuesto hasta ahora; al pagar se confirma.
   const textoBilletes = (monto) => L.billetes(monto).map(([d, c]) => `${c}×${$(d)}`).join(' + ') || '—';
@@ -287,7 +559,7 @@
       </section>`;
     }
     const filas = ninos.map((n) => {
-      const c = L.calcularPago(n, L.hechasDe(n));
+      const c = calc(n);
       return { n, c, mano: c.diezmo + c.libre };
     });
     const total = filas.reduce((s, f) => s + f.mano, 0);
@@ -316,8 +588,8 @@
     const total = (tipo) => ajustes.filter((a) => a.tipo === tipo).reduce((s, a) => s + a.monto, 0);
     const racha = L.logros(state, n.id).racha;
     const partes = [
-      normales.length ? `Tareas hechas: ${normales.filter((t) => hechas.includes(t.id)).length} de ${normales.length}` : '',
-      extras.length ? `Extras hechas: ${extras.filter((t) => hechas.includes(t.id)).length} de ${extras.length}` : '',
+      normales.length ? fotosDeHoy(n, normales) : '',
+      extras.length ? `${extras.length} ${extras.length === 1 ? 'tarea extra' : 'tareas extra'}` : '',
       total('bono') ? `Bonos +${$(total('bono'))}` : '',
       total('multa') ? `Multas −${$(total('multa'))}` : '',
       Number.isFinite(n.ahorroPropuesto) ? `Propone ahorrar ${$(n.ahorroPropuesto)}` : '',
@@ -368,32 +640,35 @@
   }
 
   function filaTarea(t, admin) {
+    const criterios = t.criterios || [];
     return `
-      <li class="fila entre">
-        <button class="tarea${t.hecha ? ' hecha' : ''}" data-a="marcar-tarea" data-id="${t.id}" aria-pressed="${t.hecha ? 'true' : 'false'}">
-          <span class="caja">${t.hecha ? '✓' : ''}</span><span>${esc(t.nombre)}</span></button>
-        ${L.esExtra(t) ? `<span class="extra">+${$(t.bono)}</span>` : ''}
-        ${admin ? `<button class="enlace peligro" data-a="borrar-tarea" data-id="${t.id}">Quitar</button>` : ''}</li>`;
+      <li>
+        <div class="fila entre"><strong>${esc(t.nombre)}</strong>
+          <span class="fila">${L.esExtra(t) ? `<span class="extra">+${$(t.bono)}</span>` : ''}
+          ${admin ? `<button class="enlace peligro" data-a="borrar-tarea" data-id="${t.id}">Quitar</button>` : ''}</span></div>
+        ${criterios.length || admin ? `<div class="criterios">${criterios.map((c, i) => `<span class="chip">${esc(c)}${admin ? `<button type="button" class="quitar" data-a="borrar-criterio" data-id="${t.id}|${i}" aria-label="Quitar criterio ${esc(c)}">×</button>` : ''}</span>`).join('')}</div>` : ''}
+        ${admin ? `<form data-form="criterio" data-id="${t.id}" class="fila agregar chica">
+          <input name="texto" maxlength="60" placeholder="Criterio (ej. sin hojas)" required><button class="btn">+</button></form>` : ''}
+      </li>`;
   }
 
   function bloqueTareas(n, admin) {
     const normales = n.tareas.filter((t) => !L.esExtra(t));
     const extras = n.tareas.filter(L.esExtra);
-    const hechas = L.hechasDe(n);
-    const valor = normales.length ? Math.round(n.sueldo / normales.length / 100) * 100 : 0;
     return `
       ${normales.length
-        ? `<p class="suave">${normales.filter((t) => hechas.includes(t.id)).length} de ${normales.length} hechas · cada tarea vale ${$(valor)} del sueldo. ${admin ? 'Tú también puedes marcarlas o desmarcarlas.' : 'Toca una tarea cuando la termines.'}</p>
+        ? `<p class="suave">De lunes a sábado, con foto. Cada tarea de cada día vale hasta ${$(L.valorTareaDia(n))} (sueldo ÷ ${L.periodo(n).diasHabiles} días ÷ ${normales.length} ${normales.length === 1 ? 'tarea' : 'tareas'}). Los criterios son los que revisas en cada foto.</p>
            <ul class="lista">${normales.map((t) => filaTarea(t, admin)).join('')}</ul>`
-        : `<p class="suave">${admin ? 'Sin tareas: se paga el sueldo completo. Agrega tareas para pagar según lo cumplido.' : 'Todavía no hay tareas asignadas.'}</p>`}
+        : `<p class="suave">${admin ? 'Sin tareas: se paga el sueldo completo. Agrega tareas para pagar según las fotos.' : 'Todavía no hay tareas asignadas.'}</p>`}
       ${admin ? `
-      <form data-form="tarea" class="fila agregar">
-        <input name="nombre" placeholder="Nueva tarea (ej. tender la cama)" required>
-        <button class="btn">Agregar</button>
+      <form data-form="tarea" class="formulario agregar">
+        <input name="nombre" placeholder="Nueva tarea (ej. barrer el patio)" required>
+        <input name="criterios" placeholder="Criterios separados por coma (ej. sin hojas, sin basura)">
+        <button class="btn">Agregar tarea</button>
       </form>` : ''}
       ${extras.length || admin ? `<h3 class="sub">Tareas extra</h3>` : ''}
       ${extras.length
-        ? `<p class="suave">Pagan aparte de tu sueldo y se hacen una sola vez.</p>
+        ? `<p class="suave">Pagan aparte del sueldo, también con foto, y desaparecen cuando se pagan.</p>
            <ul class="lista">${extras.map((t) => filaTarea(t, admin)).join('')}</ul>`
         : admin ? '<p class="suave">Opcionales: pagan aparte del sueldo y desaparecen cuando se pagan.</p>' : ''}
       ${admin ? `
@@ -448,7 +723,7 @@
 
   // Lo que el niño va ganando esta semana y cuánto decide ahorrar.
   function bloqueProximoPago(n) {
-    const c = L.calcularPago(n, L.hechasDe(n));
+    const c = calc(n);
     const tope = n.sueldo - Math.round((n.sueldo * L.DIEZMO) / 100) * 100;
     const eligio = Number.isFinite(n.ahorroPropuesto);
     return `
@@ -649,7 +924,7 @@
     const tabs = [['movimientos', 'Movimientos'], ['tareas', 'Tareas'], ['metas', 'Metas'], ['datos', 'Datos']];
     const contenido = {
       movimientos: (x) => `<button class="btn ancho" data-a="resumen-mes" data-id="${x.id}">📅 Resumen del mes</button><h2 class="aparte">Cómo crece su ahorro</h2>${bloqueGrafica(x)}<h2 class="aparte">Sus tres bolsillos</h2>${bloqueBolsillos(x)}<h2 class="aparte">Movimientos</h2>${bloqueMovimientos(x, true)}`,
-      tareas: (x) => `${bloqueTareas(x, true)}<h2 class="aparte">Bonos y multas</h2>${bloqueAjustes(x, true)}`,
+      tareas: (x) => `<h2>Esta semana</h2>${bloqueSemana(x)}<h2 class="aparte">Tareas</h2>${bloqueTareas(x, true)}<h2 class="aparte">Bonos y multas</h2>${bloqueAjustes(x, true)}`,
       metas: (x) => `${bloqueMetas(x, r, true)}<h2 class="aparte">Logros</h2>${bloqueLogros(x, true)}<h2 class="aparte">Simulador de ahorro</h2>${bloqueSimulador(x, r)}`,
       datos: bloqueDatos,
     };
@@ -681,8 +956,10 @@
       <nav class="tabs">${tabs.map(([k, t]) => `<button class="${ui.tab === k ? 'activo' : ''}" data-a="tab" data-id="${k}">${t}</button>`).join('')}</nav>
       <section class="tarjeta">${contenido[ui.tab](n, true)}</section>`
       : `
+      ${bloqueNuevas(n)}
+      <section class="tarjeta"><h2>Mis tareas de hoy</h2>${bloqueTareasHoy(n)}</section>
+      <section class="tarjeta"><h2>Mi semana</h2>${bloqueSemana(n)}</section>
       <section class="tarjeta"><h2>Cómo crece mi ahorro</h2>${bloqueGrafica(n)}</section>
-      <section class="tarjeta"><h2>Mis tareas</h2>${bloqueTareas(n, false)}</section>
       <section class="tarjeta"><h2>Mi próximo pago</h2>${bloqueProximoPago(n)}${bloqueAjustes(n, false)}</section>
       <section class="tarjeta"><h2>Mis logros</h2>${bloqueLogros(n, false)}</section>
       <section class="tarjeta"><h2>Mis tres bolsillos</h2>${bloqueBolsillos(n)}</section>
@@ -758,7 +1035,7 @@
   function abrirModal(html) {
     $modal.innerHTML = `<div class="fondo" data-a="cerrar-fondo"><div class="ventana" role="dialog" aria-modal="true">${html}</div></div>`;
   }
-  function cerrarModal() { $modal.innerHTML = ''; alConfirmar = null; }
+  function cerrarModal() { detenerCamara(); $modal.innerHTML = ''; alConfirmar = null; }
 
   function confirmar(texto, boton, accion) {
     alConfirmar = accion;
@@ -770,17 +1047,12 @@
 
   function modalPagar(id) {
     const n = L.buscarNino(state, id);
-    const c = L.calcularPago(n, L.hechasDe(n));
+    const c = calc(n);
     abrirModal(`
       <h2>Pagar a ${esc(n.nombre)}</h2>
       <form data-form="pagar" data-id="${n.id}" class="formulario">
         <label>Fecha<input name="fecha" type="date" value="${L.hoy()}" required></label>
-        ${n.tareas.length ? `
-        <fieldset><legend>Tareas cumplidas</legend>
-          <p class="suave">Vienen marcadas las que se marcaron durante la semana. Confirma o corrige.</p>
-          ${n.tareas.map((t) => `<label class="casilla"><input type="checkbox" name="tarea" value="${t.id}"${t.hecha ? ' checked' : ''}> ${esc(t.nombre)}${L.esExtra(t) ? ` <span class="extra">extra +${$(t.bono)}</span>` : ''}</label>`).join('')}
-          <button type="button" class="enlace" data-a="marcar-todas">Marcar todas</button>
-        </fieldset>` : ''}
+        ${resumenFotosPago(n, c)}
         <label>¿Cuánto decide ahorrar? (${Number.isFinite(n.ahorroPropuesto) ? `${esc(n.nombre)} propuso ${$(n.ahorroPropuesto)}; ` : ''}sugerido ${$(n.ahorroSugerido)})
           <input name="ahorro" type="number" min="0" step="100" inputmode="numeric" value="${c.ahorro}" required></label>
         <div class="calculo" id="calculo"></div>
@@ -796,7 +1068,7 @@
     const cumplidasIds = [...form.querySelectorAll('input[name=tarea]:checked')].map((i) => i.value);
     const valor = form.elements.ahorro.value;
     const ahorro = valor === '' ? 0 : Number(valor);
-    return { n, cumplidasIds, ahorro, c: L.calcularPago(n, cumplidasIds, ahorro) };
+    return { n, cumplidasIds, ahorro, c: L.calcularPago(n, cumplidasIds, ahorro, evid) };
   }
 
   function recalcular() {
@@ -884,7 +1156,7 @@
         <p class="suave">Comprobante de pago</p>
         <h2>${esc(n.nombre)}</h2>
         <p class="suave">${esc(L.fechaLarga(m.fecha))}</p>
-        ${m.tareas && m.tareas.length ? `<ul class="lista chica">${m.tareas.map((t) => `<li>${t.cumplida ? '✅' : '❌'} ${esc(t.nombre)}${t.extra ? ` <span class="extra">extra +${$(t.extra)}</span>` : ''}</li>`).join('')}</ul>` : ''}
+        ${m.tareas && m.tareas.length ? `<ul class="lista chica">${m.tareas.map((t) => `<li>${t.pct != null ? `${t.pct}% ·` : t.cumplida ? '✅' : '❌'} ${esc(t.nombre)}${t.extra ? ` <span class="extra">extra +${$(t.extra)}</span>` : ''}</li>`).join('')}</ul>` : ''}
         <div class="calculo">${lineasPago(m, m.ajustes, 'Ganado', 'Entregado en mano')}</div>
         <p class="suave">Total ahorrado hoy: <strong>${$(L.resumen(state, n.id).ahorrado)}</strong></p>
         ${m.nota ? `<p class="detalle">${esc(m.nota)}</p>` : ''}
@@ -913,11 +1185,13 @@
     else if (ui.sesion.rol === 'nino') html = vistaNino(ui.sesion.id, false);
     else if (ui.pantalla === 'nino') html = vistaNino(ui.ninoId, true);
     else if (ui.pantalla === 'ajustes') html = vistaAjustes();
+    else if (ui.pantalla === 'revisar') html = vistaRevisar();
     else html = vistaInicio();
     $app.innerHTML = html;
     ui.error = '';
     const foco = $app.querySelector('[autofocus]');
     if (foco) foco.focus();
+    cargarFotos();
   }
   const ninoActual = () => L.buscarNino(state, ui.ninoId);
 
@@ -926,7 +1200,7 @@
     perfil: (id) => { ui.perfil = id; },
     'volver-perfiles': () => { ui.perfil = null; },
     salir: () => {
-      S.salir(); ui.sesion = null; state = null; ui.perfil = null; ui.pantalla = 'inicio'; ui.sim = {};
+      S.salir(); ui.sesion = null; state = null; ui.perfil = null; ui.pantalla = 'inicio'; ui.sim = {}; evid = [];
       ui.debePin = false; ui.pinAnterior = '';
       cerrarModal(); arrancar();
       return false;
@@ -1011,6 +1285,22 @@
       aviso('Abre el archivo descargado para agregarlo a tu calendario');
       return false;
     },
+    revisar: () => { cerrarModal(); ui.pantalla = 'revisar'; window.scrollTo(0, 0); },
+    actualizar: () => { cargarEvid().then(() => aviso('Actualizado')); return false; },
+    foto: (id) => { modalCamara(id); return false; },
+    'tomar-foto': (id) => { tomarFoto(id); return false; },
+    'repetir-foto': () => { repetirFoto(); return false; },
+    'enviar-foto': (id) => { enviarFoto(id); return false; },
+    vistas: () => {
+      const ids = evid.filter((e) => e.nino === ui.sesion.id && e.pct != null && !e.vista).map((e) => e.id);
+      evid.forEach((e) => { if (ids.includes(e.id)) e.vista = true; });
+      if (ids.length) S.marcarVistas(ids).catch(() => {});
+    },
+    'borrar-criterio': (id) => {
+      const [tareaId, i] = String(id).split('|');
+      const t = ninoActual().tareas.find((x) => x.id === tareaId);
+      if (t && t.criterios) { t.criterios.splice(Number(i), 1); guardar(); }
+    },
     respaldo: () => {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
@@ -1021,8 +1311,9 @@
     },
   };
   // Lo que un niño puede tocar en su sesión; el resto es solo del administrador.
-  const PERMITIDO_NINO = ['salir', 'comprobante', 'cerrar', 'copiar', 'marcar-tarea', 'cancelar-retiro', 'resumen-mes', 'copiar-resumen'];
-  const SOLO_NINO = ['cancelar-retiro'];
+  const PERMITIDO_NINO = ['salir', 'comprobante', 'cerrar', 'copiar', 'marcar-tarea', 'cancelar-retiro', 'resumen-mes', 'copiar-resumen',
+    'foto', 'tomar-foto', 'repetir-foto', 'enviar-foto', 'vistas'];
+  const SOLO_NINO = ['cancelar-retiro', 'foto', 'tomar-foto', 'repetir-foto', 'enviar-foto', 'vistas'];
   const SIN_SESION = ['perfil', 'volver-perfiles', 'reintentar', 'instalar'];
 
   document.addEventListener('click', (ev) => {
@@ -1038,6 +1329,20 @@
   });
 
   $modal.addEventListener('input', recalcular);
+  // Revisión: al marcar criterios se propone el porcentaje; el dinero se actualiza al escribir.
+  $app.addEventListener('input', (ev) => {
+    const form = ev.target.closest('form[data-form="calificar"]');
+    if (!form) return;
+    if (ev.target.name === 'criterio') {
+      const todos = form.querySelectorAll('input[name=criterio]');
+      const si = form.querySelectorAll('input[name=criterio]:checked');
+      form.elements.pct.value = Math.round((si.length / todos.length) * 100);
+    }
+    const p = form.querySelector('.valor-foto');
+    const pct = Math.max(0, Math.min(100, Number(form.elements.pct.value) || 0));
+    p.innerHTML = valorTexto(Number(p.dataset.maximo), pct);
+  });
+
   // Cambiar de mes en el resumen.
   $modal.addEventListener('change', (ev) => {
     const sel = ev.target.closest('select[data-mes]');
@@ -1110,7 +1415,7 @@
     pagar: (d, form) => {
       const { n, cumplidasIds, ahorro, c } = leerPago(form);
       if (ahorro > c.maxAhorro) return false; // el aviso ya está en pantalla
-      const mov = L.registrarPago(state, n.id, { fecha: d.fecha, cumplidasIds, ahorro, nota: d.nota.trim() });
+      const mov = L.registrarPago(state, n.id, { fecha: d.fecha, cumplidasIds, ahorro, nota: d.nota.trim(), evid });
       guardar(); render(); modalComprobante(mov.id);
       return false;
     },
@@ -1154,7 +1459,28 @@
       L.agregarNino(state, Object.assign({}, d, { nombre: d.nombre.trim() }));
       guardar(); ui.pantalla = 'inicio'; aviso('Niño agregado. Créale su PIN en Ver cuenta → Datos.');
     },
-    tarea: (d) => { ninoActual().tareas.push({ id: L.uid(), nombre: d.nombre.trim() }); guardar(); },
+    tarea: (d) => {
+      const criterios = String(d.criterios || '').split(',').map((c) => c.trim()).filter(Boolean).slice(0, 10);
+      ninoActual().tareas.push({ id: L.uid(), nombre: d.nombre.trim(), criterios });
+      guardar();
+    },
+    criterio: (d, form) => {
+      const t = ninoActual().tareas.find((x) => x.id === form.dataset.id);
+      const texto = d.texto.trim();
+      if (!t || !texto) return false;
+      t.criterios = (t.criterios || []).concat(texto).slice(0, 10);
+      guardar();
+    },
+    calificar: (d, form) => {
+      const pct = Math.round(Number(d.pct));
+      if (!(pct >= 0 && pct <= 100)) { aviso('El porcentaje va de 0 a 100.'); return false; }
+      const criterios = [...form.querySelectorAll('input[name=criterio]:checked')].map((i) => i.value);
+      return S.calificar(Number(form.dataset.id), pct, criterios, d.comentario.trim()).then((r) => {
+        if (!r.ok) { aviso(r.error === 'sesion' ? 'Tu sesión venció. Vuelve a entrar.' : 'No se pudo guardar la calificación.'); return false; }
+        aviso(`Calificada con ${pct}%`);
+        return cargarEvid().then(() => false);
+      });
+    },
     'tarea-extra': (d) => {
       const bono = Number(d.bono);
       if (!(bono > 0)) { aviso('Escribe cuánto paga la tarea extra.'); return false; }

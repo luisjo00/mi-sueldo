@@ -188,3 +188,38 @@ h3.sub { font-size: 0.95rem; margin: 18px 0 4px; }
 .atrasado { font-size: 0.75rem; font-weight: 700; color: #b54708; background: #fff4e5; border-radius: 99px; padding: 2px 8px; }
 .btn.ancho { width: 100%; }
 .resumen-mes { white-space: pre-wrap; font: inherit; font-size: 0.95rem; line-height: 1.6; background: var(--fondo); border-radius: 12px; padding: 12px; margin: 0; }
+
+/* Fotos de las tareas */
+.centrado { text-align: center; }
+.revisar-aviso { border-left: 6px solid #b54708; }
+.evidencia { border-left: 6px solid var(--color); display: grid; gap: 10px; }
+.evidencia.calificada { opacity: 0.95; }
+.evidencia .foto { width: 100%; border-radius: 12px; background: var(--fondo); min-height: 160px; object-fit: contain; }
+.valor-foto { font-variant-numeric: tabular-nums; }
+.lista-evidencias { display: grid; gap: 12px; margin-top: 12px; }
+details.tarjeta summary { cursor: pointer; font-weight: 600; }
+.criterios { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; font-size: 0.8rem; background: var(--fondo); border: 1px solid var(--borde); border-radius: 99px; padding: 2px 10px; }
+.chip .quitar { border: 0; background: none; color: var(--peligro); font-size: 1rem; line-height: 1; cursor: pointer; padding: 0 2px; }
+.agregar.chica { margin-top: 6px; }
+.agregar.chica input { min-height: 36px; }
+.agregar.chica .btn { min-height: 36px; padding: 0 12px; }
+form.formulario.agregar { margin-top: 12px; display: grid; gap: 8px; }
+.tarea-hoy { display: grid; gap: 6px; }
+.estado { font-weight: 600; }
+.estado.ok { color: var(--bien); }
+.estado.espera { color: #b54708; }
+.nuevas { border: 2px solid #f2c57c; background: #fffaf0; }
+.camara { position: relative; background: #000; border-radius: 12px; overflow: hidden; }
+.camara video, .camara img { display: block; width: 100%; max-height: 60vh; object-fit: contain; }
+.tabla-scroll { overflow-x: auto; }
+.semana { width: 100%; border-collapse: collapse; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.semana th, .semana td { padding: 6px 4px; text-align: center; border-bottom: 1px solid var(--borde); }
+.semana thead th { font-weight: 600; color: var(--suave); font-size: 0.75rem; }
+.semana tbody th { text-align: left; font-weight: 600; white-space: nowrap; }
+.semana td.bien { color: var(--bien); font-weight: 700; }
+.semana td.medio { color: #b54708; font-weight: 700; }
+.semana td.mal { color: var(--peligro); font-weight: 700; }
+.semana td.nada { color: var(--suave); }
+.semana td.dinero { font-weight: 700; text-align: right; }
+.camara [hidden], [hidden] { display: none !important; }
