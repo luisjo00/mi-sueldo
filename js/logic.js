@@ -484,6 +484,41 @@
     return r ? r.semanas : null;
   }
 
+  // Corrige un pago, retiro o abono ya registrado. Valida todo antes de cambiar nada.
+  // Pago: fecha, ganado (el diezmo se recalcula al 10%), ahorro y nota. Retiro/abono: fecha, monto y nota.
+  const EDITABLES = ['pago', 'retiro', 'abono'];
+  function editarMovimiento(state, id, cambios) {
+    const m = state.movimientos.find((x) => x.id === id);
+    if (!m) throw new Error('Ese movimiento ya no existe.');
+    if (!EDITABLES.includes(m.tipo)) throw new Error('Este movimiento no se puede editar.');
+    const vacio = (v) => v == null || v === '';
+    const fecha = vacio(cambios.fecha) ? m.fecha : String(cambios.fecha);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) throw new Error('La fecha no es válida.');
+    const nota = vacio(cambios.nota) ? '' : String(cambios.nota).trim().slice(0, 120);
+    const saldo = resumen(state, m.ninoId).ahorrado;
+    if (m.tipo === 'pago') {
+      const ganado = vacio(cambios.ganado) ? m.ganado : Math.round(Number(cambios.ganado));
+      if (!(ganado >= 0)) throw new Error('Lo ganado no puede ser negativo.');
+      const diezmo = ganado === m.ganado ? m.diezmo : redondear(ganado * DIEZMO, 100);
+      const ahorro = vacio(cambios.ahorro) ? m.ahorro : Math.round(Number(cambios.ahorro));
+      if (!(ahorro >= 0)) throw new Error('El ahorro no puede ser negativo.');
+      if (ahorro > ganado - diezmo) throw new Error(`Lo máximo que puede ahorrar es ${dinero(ganado - diezmo)}.`);
+      if (saldo - m.ahorro + ahorro < 0) throw new Error('Con ese ahorro su saldo quedaría negativo, porque ya retiró parte.');
+      if (ganado !== m.ganado) m.manual = true;   // ya no cuadra con el desglose de tareas
+      Object.assign(m, { ganado, diezmo, ahorro, libre: ganado - diezmo - ahorro });
+    } else {
+      const monto = vacio(cambios.monto) ? m.monto : Math.round(Number(cambios.monto));
+      if (!(monto > 0)) throw new Error('Escribe un monto mayor que cero.');
+      const efecto = m.tipo === 'retiro' ? -1 : 1;
+      if (saldo - efecto * m.monto + efecto * monto < 0) {
+        throw new Error(m.tipo === 'retiro' ? 'No puede retirar más de lo que tiene ahorrado.' : 'Con ese monto su saldo quedaría negativo.');
+      }
+      m.monto = monto;
+    }
+    m.fecha = fecha; m.nota = nota; m.editado = hoy();
+    return m;
+  }
+
   function registrarAbono(state, ninoId, { fecha, monto, nota }) {
     if (!(monto > 0)) throw new Error('Escribe un monto mayor que cero.');
     const mov = { id: uid(), ninoId, fecha: fecha || hoy(), tipo: 'abono', monto, nota: nota || '' };
@@ -545,14 +580,15 @@
       l.push('');
     }
     const ajustes = mov.ajustes || [];
-    if (mov.porExtras || ajustes.length) {
+    if (!mov.manual && (mov.porExtras || ajustes.length)) {
       l.push(`Sueldo por tareas: ${dinero(mov.base)}`);
       if (mov.porExtras) l.push(`Tareas extra: +${dinero(mov.porExtras)}`);
       for (const a of ajustes) l.push(`${a.tipo === 'bono' ? 'Bono' : 'Multa'}: ${a.tipo === 'bono' ? '+' : '−'}${dinero(a.monto)}${a.motivo ? ` (${a.motivo})` : ''}`);
       if (mov.multas < sumar(ajustes.filter((a) => a.tipo === 'multa'), 'monto')) l.push(`(se descontaron solo ${dinero(mov.multas)} de multas: el pago no baja de cero)`);
     }
     l.push(`Ganado: ${dinero(mov.ganado)}`);
-    if (!ajustes.length && !mov.porExtras && mov.ganado !== mov.sueldoBase) l.push(`(sueldo completo: ${dinero(mov.sueldoBase)})`);
+    if (mov.manual) l.push('(corregido a mano)');
+    else if (!ajustes.length && !mov.porExtras && mov.ganado !== mov.sueldoBase) l.push(`(sueldo completo: ${dinero(mov.sueldoBase)})`);
     l.push(`Ahorro (queda guardado): ${dinero(mov.ahorro)}`);
     l.push(`Recibes en mano: ${dinero(mov.diezmo + mov.libre)}`);
     l.push(`  · Diezmo (10%), para llevar a la iglesia: ${dinero(mov.diezmo)}`);
@@ -566,7 +602,7 @@
     DIEZMO, hoy, sumarDias, proximoSabado, uid, diasFrecuencia, estadoInicial, agregarNino, buscarNino,
     movimientosDe, calcularPago, esExtra, logros, hechasDe, esHabil, periodo, valorTareaDia, valorEvidencia,
     dineroDelDia, fotosDelPeriodo, pagosDeLaSemana, billetes, recordatorioIcs,
-    mesesDe, nombreMes, resumenMes, textoResumenMes, accionNino, resumen, registrarPago, registrarRetiro, registrarAbono,
+    mesesDe, nombreMes, resumenMes, textoResumenMes, accionNino, resumen, registrarPago, registrarRetiro, registrarAbono, editarMovimiento,
     resolverRetiro, simularAhorro, semanasParaMeta, serieAhorro, bolsillos,
     aplicarInteres, interesYaAplicado, eliminarMovimiento, dinero, fechaLarga, fechaCorta,
     nombreTipo, efectoAhorro, textoComprobante,

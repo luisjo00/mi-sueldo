@@ -600,7 +600,7 @@
 
   // Desglose de un pago (el que se calcula ahora o uno ya registrado).
   function lineasPago(c, ajustes, etiquetaGanado, etiquetaMano) {
-    const conDesglose = c.porExtras || (ajustes && ajustes.length);
+    const conDesglose = !c.manual && (c.porExtras || (ajustes && ajustes.length));
     const multasPedidas = (ajustes || []).filter((a) => a.tipo === 'multa').reduce((s, a) => s + a.monto, 0);
     return `
       ${conDesglose ? `
@@ -885,13 +885,14 @@
       return `
       <li>
         <div class="fila entre">
-          <div><strong>${esc(L.nombreTipo(m))}</strong><p class="suave">${esc(L.fechaCorta(m.fecha))}</p></div>
+          <div><strong>${esc(L.nombreTipo(m))}</strong><p class="suave">${esc(L.fechaCorta(m.fecha))}${m.editado ? ' · editado' : ''}</p></div>
           <div class="derecha"><span class="monto ${e < 0 ? 'menos' : 'mas'}">${e < 0 ? '−' : '+'}${$(Math.abs(e))}</span><p class="suave">al ahorro</p></div>
         </div>
         ${m.tipo === 'pago' ? `<p class="detalle">Ganó ${$(m.ganado)} · en mano ${$(m.diezmo + m.libre)} (diezmo ${$(m.diezmo)} + para gastar ${$(m.libre)})</p>` : ''}
         ${m.nota ? `<p class="detalle">${esc(m.nota)}</p>` : ''}
         <div class="fila">
           ${m.tipo === 'pago' ? `<button class="enlace" data-a="comprobante" data-id="${m.id}">Ver comprobante</button>` : ''}
+          ${admin && ['pago', 'retiro', 'abono'].includes(m.tipo) ? `<button class="enlace" data-a="editar-mov" data-id="${m.id}">Editar</button>` : ''}
           ${admin ? `<button class="enlace peligro" data-a="borrar-mov" data-id="${m.id}">Eliminar</button>` : ''}
         </div>
       </li>`;
@@ -1151,6 +1152,45 @@
       </div>`);
   }
 
+  // Corregir un pago, retiro o abono.
+  function modalEditar(id) {
+    const m = state.movimientos.find((x) => x.id === id);
+    if (!m) return;
+    const n = L.buscarNino(state, m.ninoId);
+    const pago = m.tipo === 'pago';
+    abrirModal(`
+      <h2>Editar: ${esc(L.nombreTipo(m))} de ${esc(n ? n.nombre : '')}</h2>
+      <form data-form="editar" data-id="${m.id}" class="formulario">
+        <label>Fecha<input name="fecha" type="date" value="${esc(m.fecha)}" required></label>
+        ${pago ? `
+        <label>Ganado<input name="ganado" type="number" min="0" step="100" inputmode="numeric" value="${m.ganado}" required></label>
+        <label>Ahorro (queda guardado)<input name="ahorro" type="number" min="0" step="100" inputmode="numeric" value="${m.ahorro}" required></label>
+        <div class="calculo" id="calculo-editar"></div>
+        <p class="suave">Si cambias lo ganado, el diezmo se recalcula al 10% y el comprobante dirá "corregido a mano".</p>`
+        : `<label>Monto<input name="monto" type="number" min="100" step="100" inputmode="numeric" value="${m.monto}" required></label>`}
+        <label>Nota (opcional)<input name="nota" maxlength="120" value="${esc(m.nota || '')}"></label>
+        <p class="error" id="error-editar"></p>
+        <div class="fila fin"><button type="button" class="btn" data-a="cerrar">Cancelar</button>
+          <button class="btn primario">Guardar cambios</button></div>
+      </form>`);
+    recalcularEdicion();
+  }
+  function recalcularEdicion() {
+    const form = $modal.querySelector('form[data-form="editar"]');
+    const caja = document.getElementById('calculo-editar');
+    if (!form || !caja) return;
+    const m = state.movimientos.find((x) => x.id === form.dataset.id);
+    const ganado = Math.max(0, Math.round(Number(form.elements.ganado.value) || 0));
+    const diezmo = ganado === m.ganado ? m.diezmo : Math.round((ganado * L.DIEZMO) / 100) * 100;
+    const ahorro = Math.max(0, Math.round(Number(form.elements.ahorro.value) || 0));
+    const libre = ganado - diezmo - ahorro;
+    caja.innerHTML = `
+      <div class="final"><span>En mano</span><b>${$(diezmo + Math.max(0, libre))}</b></div>
+      <div class="parte"><span>Diezmo (10%)</span><b>${$(diezmo)}</b></div>
+      <div class="parte"><span>Para gastar</span><b>${$(Math.max(0, libre))}</b></div>
+      ${libre < 0 ? `<p class="error">Lo máximo que puede ahorrar es ${$(ganado - diezmo)}.</p>` : ''}`;
+  }
+
   function modalComprobante(movId) {
     const m = state.movimientos.find((x) => x.id === movId);
     if (!m) return;
@@ -1263,6 +1303,7 @@
       guardar();
       aviso(hechos.length ? `Interés pagado a ${hechos.length} ${hechos.length === 1 ? 'cuenta' : 'cuentas'}` : 'No había interés por pagar');
     },
+    'editar-mov': (id) => { modalEditar(id); return false; },
     'borrar-mov': (id) => {
       confirmar('¿Eliminar este movimiento? Los totales se recalculan.', 'Eliminar', () => {
         L.eliminarMovimiento(state, id); guardar(); render();
@@ -1334,6 +1375,7 @@
   });
 
   $modal.addEventListener('input', recalcular);
+  $modal.addEventListener('input', recalcularEdicion);
   // Revisión: al marcar criterios se propone el porcentaje; el dinero se actualiza al escribir.
   $app.addEventListener('input', (ev) => {
     const form = ev.target.closest('form[data-form="calificar"]');
@@ -1463,6 +1505,15 @@
     nino: (d) => {
       L.agregarNino(state, Object.assign({}, d, { nombre: d.nombre.trim() }));
       guardar(); ui.pantalla = 'inicio'; aviso('Niño agregado. Créale su PIN en Ver cuenta → Datos.');
+    },
+    editar: (d, form) => {
+      try {
+        L.editarMovimiento(state, form.dataset.id, d);
+      } catch (e) {
+        document.getElementById('error-editar').textContent = e.message;
+        return false;
+      }
+      guardar(); cerrarModal(); aviso('Movimiento actualizado');
     },
     tarea: (d) => {
       const criterios = String(d.criterios || '').split(',').map((c) => c.trim()).filter(Boolean).slice(0, 10);

@@ -1,0 +1,45 @@
+# Supabase gratis pausa un proyecto que pasa unos 7 días sin uso. Esta tarea consulta la base
+# cada 2 días para que no se pause, y falla (GitHub avisa por correo) si la base no responde.
+name: Mantener activa la base de datos
+
+on:
+  schedule:
+    - cron: '0 13 */2 * *'   # cada 2 días, 13:00 UTC = 8:00 a. m. en Colombia
+  workflow_dispatch:          # también se puede correr a mano desde la pestaña Actions
+
+permissions:
+  actions: write              # solo para volver a activar esta misma tarea (ver el último paso)
+  contents: read
+
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Consultar la base de datos
+        run: |
+          # La URL y la clave pública salen de js/config.js (ya son públicas en la página).
+          CONFIG=$(curl -fsS "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/js/config.js")
+          URL=$(printf '%s' "$CONFIG" | grep -oP "url: '\K[^']+")
+          CLAVE=$(printf '%s' "$CONFIG" | grep -oP "clave: '\K[^']+")
+          for intento in 1 2 3; do
+            # No se imprime la respuesta: el registro de esta tarea es público.
+            if curl -fsS --max-time 30 -X POST "$URL/rest/v1/rpc/ms_perfiles" \
+                 -H "apikey: $CLAVE" -H "Content-Type: application/json" \
+                 -d '{"p_dispositivo":null}' | grep -q '"configurada"'; then
+              echo "La base de datos respondió."
+              exit 0
+            fi
+            echo "Intento $intento sin respuesta; se reintenta."
+            sleep 20
+          done
+          echo "::error::La base de datos no respondió. Si Supabase la pausó, reactívala en su panel (Restore project)."
+          exit 1
+
+      # GitHub apaga las tareas programadas de un repositorio que pasa 60 días sin cambios.
+      # Volver a activarla en cada corrida reinicia esa cuenta.
+      - name: Mantener activa esta tarea
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/mantener-activa.yml/enable"
