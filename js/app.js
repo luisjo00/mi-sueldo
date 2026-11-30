@@ -1042,7 +1042,7 @@
     if (boton) boton.disabled = true;
     Promise.resolve()
       .then(() => formularios[nombre](datos, form))
-      .catch(() => 'No hay conexión. Intenta de nuevo.')
+      .catch((e) => (/^nube [45]/.test(e && e.message) ? 'El servidor rechazó la operación. Intenta de nuevo; si sigue pasando, avisa para revisarlo.' : 'No hay conexión. Intenta de nuevo.'))
       .then((resultado) => {
         if (boton) boton.disabled = false;
         if (resultado === false) return;

@@ -13,6 +13,8 @@
 --     15 minutos; si vuelve a pasar, 1 hora; después, 4 horas cada vez.
 --   * El PIN del administrador tiene 6 números; los de los niños, de 4 a 6.
 --   * Una copia diaria de los datos queda en ms_historial (90 días).
+--   * Ojo: Supabase activa "safeupdate" en las llamadas de la app; todo DELETE o UPDATE dentro de
+--     estas funciones necesita un WHERE (aunque sea "where true") o falla.
 --
 -- Si el administrador queda bloqueado o olvida su PIN (ejecutar aquí, en SQL Editor):
 --   desbloquear:      update public.ms_pin set fallos = 0, bloqueos = 0, bloqueado_hasta = null where perfil = 'admin';
@@ -432,7 +434,7 @@ begin
   if v_codigo !~ '^[a-z0-9]{6,20}$' then return jsonb_build_object('ok', false, 'error', 'formato'); end if;
   insert into public.ms_pin (perfil, hash) values ('_codigo', crypt(v_codigo, gen_salt('bf')))
   on conflict (perfil) do update set hash = excluded.hash, fallos = 0, bloqueos = 0, bloqueado_hasta = null;
-  delete from public.ms_dispositivo;
+  delete from public.ms_dispositivo where true;  -- "where" obligatorio: Supabase usa safeupdate
   delete from public.ms_sesion where id <> public.ms_huella(p_token);
   return jsonb_build_object('ok', true, 'dispositivo', public.ms_dispositivo_nuevo());
 end $$;
@@ -453,7 +455,7 @@ begin
     return jsonb_build_object('ok', false, 'error', 'sesion');
   end if;
   delete from public.ms_sesion where id <> public.ms_huella(p_token);
-  delete from public.ms_dispositivo;
+  delete from public.ms_dispositivo where true;  -- "where" obligatorio: Supabase usa safeupdate
   return jsonb_build_object('ok', true, 'dispositivo', public.ms_dispositivo_nuevo());
 end $$;
 
