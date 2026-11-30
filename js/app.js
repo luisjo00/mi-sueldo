@@ -228,6 +228,7 @@
       <div class="fila"><button class="btn plano" data-a="ajustes">Ajustes</button><button class="btn plano" data-a="salir">Salir</button></div>
     </header>
     <main>
+      ${bloqueDiaDePago()}
       <section class="tarjeta total">
         <p class="suave">Dinero que les tienes guardado</p>
         <p class="cifra">${$(total)}</p>
@@ -270,6 +271,40 @@
           : `<p class="suave">No hay interés pendiente por pagar en ${esc(nombreMes(f))}.</p>`}
       </section>` : ''}
     </main>`;
+  }
+
+  // Panel del día de pago: a quién le toca, cuánto efectivo tener listo y en qué billetes.
+  // Se calcula con las tareas marcadas y el ahorro propuesto hasta ahora; al pagar se confirma.
+  const textoBilletes = (monto) => L.billetes(monto).map(([d, c]) => `${c}×${$(d)}`).join(' + ') || '—';
+  function bloqueDiaDePago() {
+    const { sabado, ninos } = L.pagosDeLaSemana(state);
+    const hoy = L.hoy();
+    if (!ninos.length) {
+      return `
+      <section class="tarjeta dia-pago">
+        <p class="suave">No hay pagos pendientes para el ${esc(L.fechaCorta(sabado))}.</p>
+        <button class="enlace" data-a="recordatorio">Agregar recordatorio de los sábados a mi calendario</button>
+      </section>`;
+    }
+    const filas = ninos.map((n) => {
+      const c = L.calcularPago(n, L.hechasDe(n));
+      return { n, c, mano: c.diezmo + c.libre };
+    });
+    const total = filas.reduce((s, f) => s + f.mano, 0);
+    return `
+      <section class="tarjeta dia-pago">
+        <h2>${sabado === hoy ? 'Hoy es día de pago' : `Día de pago: ${esc(L.fechaCorta(sabado))}`}</h2>
+        <p class="suave">Efectivo para tener listo (con lo marcado hasta ahora):</p>
+        <p class="cifra media">${$(total)}</p>
+        <ul class="lista">${filas.map(({ n, c, mano }) => `
+          <li>
+            <div class="fila entre"><strong>${esc(n.nombre)}${n.proximoPago < hoy ? ' <span class="atrasado">atrasado</span>' : ''}</strong><b>${$(mano)}</b></div>
+            <p class="detalle">Diezmo ${$(c.diezmo)}: ${textoBilletes(c.diezmo)}</p>
+            <p class="detalle">Para gastar ${$(c.libre)}: ${textoBilletes(c.libre)}</p>
+            <p class="detalle">Queda guardado: ${$(c.ahorro)}${c.tareasTotal ? ` · tareas ${c.tareasCumplidas} de ${c.tareasTotal}` : ''}</p>
+          </li>`).join('')}</ul>
+        <button class="enlace" data-a="recordatorio">Agregar recordatorio de los sábados a mi calendario</button>
+      </section>`;
   }
 
   // Una línea con cómo va la semana: tareas, propuesta de ahorro, bonos, multas y racha.
@@ -613,7 +648,7 @@
     const r = L.resumen(state, id);
     const tabs = [['movimientos', 'Movimientos'], ['tareas', 'Tareas'], ['metas', 'Metas'], ['datos', 'Datos']];
     const contenido = {
-      movimientos: (x) => `<h2>Cómo crece su ahorro</h2>${bloqueGrafica(x)}<h2 class="aparte">Sus tres bolsillos</h2>${bloqueBolsillos(x)}<h2 class="aparte">Movimientos</h2>${bloqueMovimientos(x, true)}`,
+      movimientos: (x) => `<button class="btn ancho" data-a="resumen-mes" data-id="${x.id}">📅 Resumen del mes</button><h2 class="aparte">Cómo crece su ahorro</h2>${bloqueGrafica(x)}<h2 class="aparte">Sus tres bolsillos</h2>${bloqueBolsillos(x)}<h2 class="aparte">Movimientos</h2>${bloqueMovimientos(x, true)}`,
       tareas: (x) => `${bloqueTareas(x, true)}<h2 class="aparte">Bonos y multas</h2>${bloqueAjustes(x, true)}`,
       metas: (x) => `${bloqueMetas(x, r, true)}<h2 class="aparte">Logros</h2>${bloqueLogros(x, true)}<h2 class="aparte">Simulador de ahorro</h2>${bloqueSimulador(x, r)}`,
       datos: bloqueDatos,
@@ -654,6 +689,9 @@
       <section class="tarjeta"><h2>Mis metas</h2>${bloqueMetas(n, r, false)}</section>
       <section class="tarjeta"><h2>Simulador de ahorro</h2>${bloqueSimulador(n, r)}</section>
       <section class="tarjeta"><h2>Retirar de mi ahorro</h2>${bloqueRetiro(n, r)}</section>
+      <section class="tarjeta"><h2>Mi resumen del mes</h2>
+        <p class="suave">Lo que ganaste, diste, ahorraste y gastaste cada mes.</p>
+        <button class="btn ancho" data-a="resumen-mes" data-id="${n.id}">📅 Ver mi resumen</button></section>
       <section class="tarjeta"><h2>Mis movimientos</h2>${bloqueMovimientos(n, false)}</section>`}
     </main>`;
   }
@@ -817,6 +855,25 @@
       </form>`);
   }
 
+  // Resumen de un mes: se elige el mes y se puede copiar o mandar por WhatsApp.
+  function modalResumenMes(ninoId, mes) {
+    const n = L.buscarNino(state, ninoId);
+    if (!n) return;
+    const meses = L.mesesDe(state, ninoId);
+    const elegido = mes && meses.includes(mes) ? mes : meses[0];
+    const texto = L.textoResumenMes(state, ninoId, elegido);
+    abrirModal(`
+      <h2>Resumen del mes · ${esc(n.nombre)}</h2>
+      <label>Mes
+        <select data-mes="${n.id}">${meses.map((m) => `<option value="${m}"${m === elegido ? ' selected' : ''}>${esc(L.nombreMes(m))}</option>`).join('')}</select></label>
+      <pre class="resumen-mes">${esc(texto.replace(/\*/g, ''))}</pre>
+      <div class="fila fin">
+        <button class="btn" data-a="cerrar">Cerrar</button>
+        <button class="btn" data-a="copiar-resumen" data-id="${n.id}|${elegido}">Copiar</button>
+        <a class="btn primario" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(texto)}">Enviar por WhatsApp</a>
+      </div>`);
+  }
+
   function modalComprobante(movId) {
     const m = state.movimientos.find((x) => x.id === movId);
     if (!m) return;
@@ -936,6 +993,24 @@
     'borrar-tarea': (id) => { const n = ninoActual(); n.tareas = n.tareas.filter((t) => t.id !== id); guardar(); },
     'borrar-ajuste': (id) => { const n = ninoActual(); n.ajustes = (n.ajustes || []).filter((a) => a.id !== id); guardar(); },
     'borrar-meta': (id) => { const n = ninoActual(); n.metas = n.metas.filter((m) => m.id !== id); guardar(); },
+    'resumen-mes': (id) => { modalResumenMes(esAdmin() ? id : state.ninos[0].id); return false; },
+    'copiar-resumen': (id) => {
+      const [ninoId, mes] = String(id).split('|');
+      if (!esAdmin() && ninoId !== state.ninos[0].id) return false;
+      navigator.clipboard.writeText(L.textoResumenMes(state, ninoId, mes)).then(
+        () => aviso('Resumen copiado'), () => aviso('No se pudo copiar'));
+      return false;
+    },
+    recordatorio: () => {
+      const url = location.origin + location.pathname;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([L.recordatorioIcs(L.hoy(), 8, url)], { type: 'text/calendar' }));
+      a.download = 'mi-sueldo-sabados.ics';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      aviso('Abre el archivo descargado para agregarlo a tu calendario');
+      return false;
+    },
     respaldo: () => {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
@@ -946,7 +1021,7 @@
     },
   };
   // Lo que un niño puede tocar en su sesión; el resto es solo del administrador.
-  const PERMITIDO_NINO = ['salir', 'comprobante', 'cerrar', 'copiar', 'marcar-tarea', 'cancelar-retiro'];
+  const PERMITIDO_NINO = ['salir', 'comprobante', 'cerrar', 'copiar', 'marcar-tarea', 'cancelar-retiro', 'resumen-mes', 'copiar-resumen'];
   const SOLO_NINO = ['cancelar-retiro'];
   const SIN_SESION = ['perfil', 'volver-perfiles', 'reintentar', 'instalar'];
 
@@ -963,6 +1038,11 @@
   });
 
   $modal.addEventListener('input', recalcular);
+  // Cambiar de mes en el resumen.
+  $modal.addEventListener('change', (ev) => {
+    const sel = ev.target.closest('select[data-mes]');
+    if (sel && ui.sesion) modalResumenMes(sel.dataset.mes, sel.value);
+  });
 
   // ---------- Formularios ----------
   const formularios = {

@@ -181,3 +181,10 @@ h3.sub { font-size: 0.95rem; margin: 18px 0 4px; }
 .medalla.bloqueada { background: var(--fondo); }
 .medalla.bloqueada strong { color: var(--suave); }
 .calculo .parte { font-size: 0.9rem; color: var(--suave); padding-left: 12px; }
+
+/* Día de pago y resumen del mes */
+.dia-pago { border-left: 6px solid var(--primario); display: grid; gap: 6px; }
+.dia-pago .lista li { padding: 8px 0; }
+.atrasado { font-size: 0.75rem; font-weight: 700; color: #b54708; background: #fff4e5; border-radius: 99px; padding: 2px 8px; }
+.btn.ancho { width: 100%; }
+.resumen-mes { white-space: pre-wrap; font: inherit; font-size: 0.95rem; line-height: 1.6; background: var(--fondo); border-radius: 12px; padding: 12px; margin: 0; }

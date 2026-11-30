@@ -225,6 +225,111 @@
     return { racha, mejor, medallas, ganadas: medallas.filter((m) => m.ganada).length };
   }
 
+  // ---------- Día de pago ----------
+  // Niños a los que les toca pago a más tardar el próximo sábado (o el de hoy), incluidos los atrasados.
+  function pagosDeLaSemana(state, fecha) {
+    const sabado = proximoSabado(fecha || hoy());
+    return { sabado, ninos: state.ninos.filter((n) => n.proximoPago && n.proximoPago <= sabado) };
+  }
+
+  // Billetes y monedas colombianos para armar un monto: [[valor, cantidad], ...].
+  const DENOMINACIONES = [100000, 50000, 20000, 10000, 5000, 2000, 1000, 500, 200, 100, 50];
+  function billetes(monto) {
+    let resto = Math.round(monto);
+    const lista = [];
+    for (const d of DENOMINACIONES) {
+      const n = Math.floor(resto / d);
+      if (n > 0) { lista.push([d, n]); resto -= n * d; }
+    }
+    return lista;
+  }
+
+  // Recordatorio semanal en formato de calendario (.ics): cada sábado a la hora dada, hora de Colombia.
+  function recordatorioIcs(fecha, hora, url) {
+    const sabado = proximoSabado(fecha || hoy()).replace(/-/g, '');
+    const hh = String(hora).padStart(2, '0');
+    return [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Mi Sueldo//ES', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+      'BEGIN:VTIMEZONE', 'TZID:America/Bogota', 'BEGIN:STANDARD', 'DTSTART:19700101T000000',
+      'TZOFFSETFROM:-0500', 'TZOFFSETTO:-0500', 'TZNAME:-05', 'END:STANDARD', 'END:VTIMEZONE',
+      'BEGIN:VEVENT', `UID:mi-sueldo-sabado@${sabado}`, `DTSTAMP:${sabado}T120000Z`,
+      `DTSTART;TZID=America/Bogota:${sabado}T${hh}0000`, `DTEND;TZID=America/Bogota:${sabado}T${hh}3000`,
+      'RRULE:FREQ=WEEKLY;BYDAY=SA', 'SUMMARY:Pagar sueldos (Mi Sueldo)',
+      `DESCRIPTION:Abre la app para ver cuánto efectivo tener listo: ${url || ''}`,
+      url ? `URL:${url}` : '',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Hoy es día de pago', 'TRIGGER:PT0M', 'END:VALARM',
+      'END:VEVENT', 'END:VCALENDAR',
+    ].filter(Boolean).join('\r\n');
+  }
+
+  // ---------- Resumen del mes ----------
+  // Meses (AAAA-MM) desde el primer movimiento del niño hasta el de `fecha`, del más reciente al más antiguo.
+  function mesesDe(state, ninoId, fecha) {
+    const actual = (fecha || hoy()).slice(0, 7);
+    const fechas = state.movimientos.filter((m) => m.ninoId === ninoId).map((m) => m.fecha.slice(0, 7));
+    let mes = fechas.length ? fechas.reduce((a, b) => (a < b ? a : b)) : actual;
+    const lista = [];
+    while (mes <= actual) {
+      lista.unshift(mes);
+      const [y, m] = mes.split('-').map(Number);
+      mes = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+    }
+    return lista;
+  }
+  const nombreMes = (mes) => {
+    const [y, m] = mes.split('-').map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString('es-CO', { month: 'long', year: 'numeric' });
+  };
+
+  function resumenMes(state, ninoId, mes) {
+    const movs = state.movimientos.filter((m) => m.ninoId === ninoId);
+    const antes = movs.filter((m) => m.fecha.slice(0, 7) < mes);
+    const del = movs.filter((m) => m.fecha.slice(0, 7) === mes);
+    const saldo = (lista) => lista.reduce((s, m) => s + efectoAhorro(m), 0);
+    const pagos = del.filter((m) => m.tipo === 'pago');
+    const normales = pagos.flatMap((m) => (m.tareas || []).filter((t) => !t.extra));
+    const inicio = saldo(antes);
+    return {
+      mes, pagos: pagos.length, pagosCompletos: pagos.filter(pagoCompleto).length,
+      ganado: sumar(pagos, 'ganado'), diezmo: sumar(pagos, 'diezmo'), ahorro: sumar(pagos, 'ahorro'),
+      gastar: sumar(pagos, 'libre'), extras: sumar(pagos, 'porExtras'), bonos: sumar(pagos, 'bonos'),
+      multas: sumar(pagos, 'multas'),
+      tareasHechas: normales.filter((t) => t.cumplida).length, tareasTotal: normales.length,
+      intereses: sumar(del.filter((m) => m.tipo === 'interes'), 'monto'),
+      retiros: sumar(del.filter((m) => m.tipo === 'retiro'), 'monto'),
+      otros: sumar(del.filter((m) => m.tipo === 'abono' || m.tipo === 'saldo_inicial'), 'monto'),
+      saldoInicio: inicio, saldoFin: inicio + saldo(del),
+    };
+  }
+
+  function textoResumenMes(state, ninoId, mes) {
+    const n = buscarNino(state, ninoId);
+    const r = resumenMes(state, ninoId, mes);
+    const l = [`*Resumen de ${nombreMes(mes)} · ${n ? n.nombre : ''}*`, ''];
+    if (!r.pagos && !r.intereses && !r.retiros && !r.otros) {
+      l.push('Este mes no hubo movimientos.');
+    } else {
+      if (r.pagos) {
+        l.push(`💵 Ganó ${dinero(r.ganado)} en ${r.pagos} ${r.pagos === 1 ? 'pago' : 'pagos'}`);
+        const extra = [r.extras ? `tareas extra ${dinero(r.extras)}` : '', r.bonos ? `bonos ${dinero(r.bonos)}` : '',
+          r.multas ? `multas −${dinero(r.multas)}` : ''].filter(Boolean);
+        if (extra.length) l.push(`   (incluye ${extra.join(' · ')})`);
+        if (r.tareasTotal) {
+          l.push(`✅ Tareas: ${r.tareasHechas} de ${r.tareasTotal} cumplidas${r.pagosCompletos ? ` · ${r.pagosCompletos} ${r.pagosCompletos === 1 ? 'pago perfecto' : 'pagos perfectos'}` : ''}`);
+        }
+        l.push(`🙏 Diezmo para la iglesia: ${dinero(r.diezmo)}`);
+        l.push(`🐷 Ahorró: ${dinero(r.ahorro)}`);
+        l.push(`🛍️ Para gastar: ${dinero(r.gastar)}`);
+      }
+      if (r.intereses) l.push(`📈 Intereses ganados: ${dinero(r.intereses)}`);
+      if (r.otros) l.push(`🎁 Otros ingresos al ahorro: ${dinero(r.otros)}`);
+      if (r.retiros) l.push(`↩️ Retiró del ahorro: ${dinero(r.retiros)}`);
+    }
+    const cambio = r.saldoFin - r.saldoInicio;
+    l.push('', `Ahorro: ${dinero(r.saldoInicio)} → ${dinero(r.saldoFin)} (${cambio >= 0 ? '+' : '−'}${dinero(Math.abs(cambio))})`);
+    return l.join('\n');
+  }
+
   // ---------- Operaciones (modifican el estado y devuelven el movimiento) ----------
   function registrarPago(state, ninoId, { fecha, cumplidasIds, ahorro, nota }) {
     const nino = buscarNino(state, ninoId);
@@ -381,7 +486,8 @@
 
   root.Logic = {
     DIEZMO, hoy, sumarDias, proximoSabado, uid, diasFrecuencia, estadoInicial, agregarNino, buscarNino,
-    movimientosDe, calcularPago, esExtra, logros, hechasDe, accionNino, resumen, registrarPago, registrarRetiro, registrarAbono,
+    movimientosDe, calcularPago, esExtra, logros, hechasDe, pagosDeLaSemana, billetes, recordatorioIcs,
+    mesesDe, nombreMes, resumenMes, textoResumenMes, accionNino, resumen, registrarPago, registrarRetiro, registrarAbono,
     resolverRetiro, simularAhorro, semanasParaMeta, serieAhorro, bolsillos,
     aplicarInteres, interesYaAplicado, eliminarMovimiento, dinero, fechaLarga, fechaCorta,
     nombreTipo, efectoAhorro, textoComprobante,
