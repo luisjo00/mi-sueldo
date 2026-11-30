@@ -244,10 +244,7 @@
             <div class="derecha"><p class="suave">Ahorrado</p><p class="cifra media">${$(r.ahorrado)}</p></div>
           </div>
           <p class="proximo${vencido ? ' vencido' : ''}">${vencido ? 'Pago pendiente desde' : 'Próximo pago:'} ${esc(L.fechaCorta(n.proximoPago))}</p>
-          ${n.tareas.length || Number.isFinite(n.ahorroPropuesto) ? `<p class="suave">${[
-            n.tareas.length ? `Tareas hechas: ${L.hechasDe(n).length} de ${n.tareas.length}` : '',
-            Number.isFinite(n.ahorroPropuesto) ? `Propone ahorrar ${$(n.ahorroPropuesto)}` : '',
-          ].filter(Boolean).join(' · ')}</p>` : ''}
+          ${resumenSemana(n)}
           ${n.retiroSolicitado ? `
           <div class="solicitud">
             <p><strong>Pide retirar ${$(n.retiroSolicitado.monto)}</strong>${n.retiroSolicitado.motivo ? `: ${esc(n.retiroSolicitado.motivo)}` : ''}</p>
@@ -275,6 +272,43 @@
     </main>`;
   }
 
+  // Una línea con cómo va la semana: tareas, propuesta de ahorro, bonos, multas y racha.
+  function resumenSemana(n) {
+    const normales = n.tareas.filter((t) => !L.esExtra(t));
+    const extras = n.tareas.filter(L.esExtra);
+    const hechas = L.hechasDe(n);
+    const ajustes = n.ajustes || [];
+    const total = (tipo) => ajustes.filter((a) => a.tipo === tipo).reduce((s, a) => s + a.monto, 0);
+    const racha = L.logros(state, n.id).racha;
+    const partes = [
+      normales.length ? `Tareas hechas: ${normales.filter((t) => hechas.includes(t.id)).length} de ${normales.length}` : '',
+      extras.length ? `Extras hechas: ${extras.filter((t) => hechas.includes(t.id)).length} de ${extras.length}` : '',
+      total('bono') ? `Bonos +${$(total('bono'))}` : '',
+      total('multa') ? `Multas −${$(total('multa'))}` : '',
+      Number.isFinite(n.ahorroPropuesto) ? `Propone ahorrar ${$(n.ahorroPropuesto)}` : '',
+      racha ? `🔥 Racha de ${racha}` : '',
+    ].filter(Boolean);
+    return partes.length ? `<p class="suave">${partes.join(' · ')}</p>` : '';
+  }
+
+  // Desglose de un pago (el que se calcula ahora o uno ya registrado).
+  function lineasPago(c, ajustes, etiquetaGanado, etiquetaMano) {
+    const conDesglose = c.porExtras || (ajustes && ajustes.length);
+    const multasPedidas = (ajustes || []).filter((a) => a.tipo === 'multa').reduce((s, a) => s + a.monto, 0);
+    return `
+      ${conDesglose ? `
+      <div><span>Sueldo por tareas${c.tareasTotal ? ` (${c.tareasCumplidas} de ${c.tareasTotal})` : ''}</span><b>${$(c.base)}</b></div>
+      ${c.porExtras ? `<div><span>Tareas extra</span><b>+ ${$(c.porExtras)}</b></div>` : ''}
+      ${(ajustes || []).map((a) => `<div><span>${a.tipo === 'bono' ? 'Bono' : 'Multa'}${a.motivo ? `: ${esc(a.motivo)}` : ''}</span><b>${a.tipo === 'bono' ? '+' : '−'} ${$(a.monto)}</b></div>`).join('')}
+      ${c.multas < multasPedidas ? `<p class="suave">Las multas solo pueden descontar hasta ${$(c.multas)}: el pago no baja de cero.</p>` : ''}
+      <div class="final"><span>${etiquetaGanado}</span><b>${$(c.ganado)}</b></div>`
+      : `<div><span>${etiquetaGanado}${c.tareasTotal ? ` (${c.tareasCumplidas} de ${c.tareasTotal} tareas)` : ''}</span><b>${$(c.ganado)}</b></div>`}
+      <div><span>Ahorro (queda guardado)</span><b>− ${$(c.ahorro)}</b></div>
+      <div class="final"><span>${etiquetaMano}</span><b>${$(c.diezmo + c.libre)}</b></div>
+      <div class="parte"><span>Diezmo (10%), para llevar a la iglesia</span><b>${$(c.diezmo)}</b></div>
+      <div class="parte"><span>Para gastar</span><b>${$(c.libre)}</b></div>`;
+  }
+
   // ---------- Cuenta de un niño (la ve el admin y, en solo lectura, el niño) ----------
   function bloqueMetas(n, r, admin) {
     const lista = n.metas.map((m) => {
@@ -298,22 +332,83 @@
       </form>` : ''}`;
   }
 
-  function bloqueTareas(n, admin) {
-    const valor = n.tareas.length ? Math.round(n.sueldo / n.tareas.length / 100) * 100 : 0;
+  function filaTarea(t, admin) {
     return `
-      ${n.tareas.length
-        ? `<p class="suave">${L.hechasDe(n).length} de ${n.tareas.length} hechas · cada tarea vale ${$(valor)} del sueldo. ${admin ? 'Tú también puedes marcarlas o desmarcarlas.' : 'Toca una tarea cuando la termines.'}</p>
-           <ul class="lista">${n.tareas.map((t) => `
-             <li class="fila entre">
-               <button class="tarea${t.hecha ? ' hecha' : ''}" data-a="marcar-tarea" data-id="${t.id}" aria-pressed="${t.hecha ? 'true' : 'false'}">
-                 <span class="caja">${t.hecha ? '✓' : ''}</span><span>${esc(t.nombre)}</span></button>
-               ${admin ? `<button class="enlace peligro" data-a="borrar-tarea" data-id="${t.id}">Quitar</button>` : ''}</li>`).join('')}</ul>`
+      <li class="fila entre">
+        <button class="tarea${t.hecha ? ' hecha' : ''}" data-a="marcar-tarea" data-id="${t.id}" aria-pressed="${t.hecha ? 'true' : 'false'}">
+          <span class="caja">${t.hecha ? '✓' : ''}</span><span>${esc(t.nombre)}</span></button>
+        ${L.esExtra(t) ? `<span class="extra">+${$(t.bono)}</span>` : ''}
+        ${admin ? `<button class="enlace peligro" data-a="borrar-tarea" data-id="${t.id}">Quitar</button>` : ''}</li>`;
+  }
+
+  function bloqueTareas(n, admin) {
+    const normales = n.tareas.filter((t) => !L.esExtra(t));
+    const extras = n.tareas.filter(L.esExtra);
+    const hechas = L.hechasDe(n);
+    const valor = normales.length ? Math.round(n.sueldo / normales.length / 100) * 100 : 0;
+    return `
+      ${normales.length
+        ? `<p class="suave">${normales.filter((t) => hechas.includes(t.id)).length} de ${normales.length} hechas · cada tarea vale ${$(valor)} del sueldo. ${admin ? 'Tú también puedes marcarlas o desmarcarlas.' : 'Toca una tarea cuando la termines.'}</p>
+           <ul class="lista">${normales.map((t) => filaTarea(t, admin)).join('')}</ul>`
         : `<p class="suave">${admin ? 'Sin tareas: se paga el sueldo completo. Agrega tareas para pagar según lo cumplido.' : 'Todavía no hay tareas asignadas.'}</p>`}
       ${admin ? `
       <form data-form="tarea" class="fila agregar">
         <input name="nombre" placeholder="Nueva tarea (ej. tender la cama)" required>
         <button class="btn">Agregar</button>
+      </form>` : ''}
+      ${extras.length || admin ? `<h3 class="sub">Tareas extra</h3>` : ''}
+      ${extras.length
+        ? `<p class="suave">Pagan aparte de tu sueldo y se hacen una sola vez.</p>
+           <ul class="lista">${extras.map((t) => filaTarea(t, admin)).join('')}</ul>`
+        : admin ? '<p class="suave">Opcionales: pagan aparte del sueldo y desaparecen cuando se pagan.</p>' : ''}
+      ${admin ? `
+      <form data-form="tarea-extra" class="fila agregar">
+        <input name="nombre" placeholder="Tarea extra (ej. lavar el carro)" required>
+        <input name="bono" type="number" min="100" step="100" inputmode="numeric" placeholder="Paga" required>
+        <button class="btn">Agregar</button>
       </form>` : ''}`;
+  }
+
+  // Bonos y multas que entran en el próximo pago.
+  function bloqueAjustes(n, admin) {
+    const ajustes = n.ajustes || [];
+    const lista = ajustes.length
+      ? `<ul class="lista">${ajustes.map((a) => `
+          <li class="fila entre">
+            <span><strong>${a.tipo === 'bono' ? 'Bono' : 'Multa'}</strong>${a.motivo ? ` <span class="suave">${esc(a.motivo)}</span>` : ''}</span>
+            <span class="fila"><b class="monto ${a.tipo === 'bono' ? 'mas' : 'menos'}">${a.tipo === 'bono' ? '+' : '−'}${$(a.monto)}</b>
+              ${admin ? `<button class="enlace peligro" data-a="borrar-ajuste" data-id="${a.id}">Quitar</button>` : ''}</span>
+          </li>`).join('')}</ul>`
+      : `<p class="suave">${admin ? 'No hay bonos ni multas pendientes.' : ''}</p>`;
+    if (!admin) return ajustes.length ? `<h3 class="sub">Bonos y multas de este pago</h3>${lista}` : '';
+    return `
+      ${lista}
+      <form data-form="ajuste" class="formulario agregar-ajuste">
+        <div class="fila">
+          <select name="tipo" aria-label="Tipo"><option value="bono">Bono</option><option value="multa">Multa</option></select>
+          <input name="monto" type="number" min="100" step="100" inputmode="numeric" placeholder="Monto" required>
+        </div>
+        <input name="motivo" maxlength="80" placeholder="Motivo (ej. buena nota, dejó la luz prendida)" required>
+        <button class="btn">Agregar al próximo pago</button>
+      </form>
+      <p class="suave">Se suman o descuentan en el próximo pago, y el diezmo sale de lo que quede. Una multa nunca deja el pago por debajo de cero.</p>`;
+  }
+
+  // Racha actual y medallas.
+  function bloqueLogros(n, admin) {
+    const g = L.logros(state, n.id);
+    const unidad = n.frecuencia === 'semanal' ? 'semanas' : 'pagos';
+    return `
+      <p class="racha">${g.racha
+        ? `🔥 <strong>${g.racha} ${g.racha === 1 ? (n.frecuencia === 'semanal' ? 'semana' : 'pago') : unidad}</strong> seguid${g.racha === 1 ? 'a' : 'as'} con todas las tareas`
+        : `${admin ? 'Sin racha activa' : 'Todavía no tienes racha'}: se cuenta cada pago con todas las tareas cumplidas.`}</p>
+      ${g.mejor > g.racha ? `<p class="suave">Mejor racha: ${g.mejor}.</p>` : ''}
+      <p class="suave">${g.ganadas} de ${g.medallas.length} medallas.</p>
+      <ul class="medallas">${g.medallas.map((m) => `
+        <li class="medalla${m.ganada ? '' : ' bloqueada'}" title="${esc(m.como)}">
+          <span class="icono" aria-hidden="true">${m.ganada ? m.icono : '🔒'}</span>
+          <span><strong>${esc(m.nombre)}</strong><span class="suave">${m.ganada ? 'Lograda' : esc(m.como)}</span></span>
+        </li>`).join('')}</ul>`;
   }
 
   // Lo que el niño va ganando esta semana y cuánto decide ahorrar.
@@ -323,12 +418,7 @@
     const eligio = Number.isFinite(n.ahorroPropuesto);
     return `
       <p class="suave">${esc(L.fechaCorta(n.proximoPago))}. Así va tu pago con las tareas que llevas marcadas:</p>
-      <div class="calculo">
-        <div><span>Vas ganando${c.tareasTotal ? ` (${c.tareasCumplidas} de ${c.tareasTotal} tareas)` : ''}</span><b>${$(c.ganado)}</b></div>
-        <div><span>Diezmo (10%)</span><b>− ${$(c.diezmo)}</b></div>
-        <div><span>Ahorro</span><b>− ${$(c.ahorro)}</b></div>
-        <div class="final"><span>Te queda en mano</span><b>${$(c.libre)}</b></div>
-      </div>
+      <div class="calculo">${lineasPago(c, n.ajustes, 'Vas ganando', 'Recibes en mano')}</div>
       <form data-form="ahorro" class="formulario">
         <label>¿Cuánto quieres ahorrar en este pago?
           <input name="monto" type="number" min="0" max="${tope}" step="100" inputmode="numeric" value="${eligio ? n.ahorroPropuesto : n.ahorroSugerido}" required></label>
@@ -376,7 +466,7 @@
   }
 
   // Los tres bolsillos: cómo se ha repartido lo ganado.
-  const BOLSILLOS = [['dar', 'Dar', 'diezmo'], ['ahorrar', 'Ahorrar', 'guardado'], ['gastar', 'Gastar', 'en mano']];
+  const BOLSILLOS = [['dar', 'Dar', 'diezmo a la iglesia'], ['ahorrar', 'Ahorrar', 'guardado'], ['gastar', 'Gastar', 'para gastar']];
   // Porcentajes enteros que suman 100 (lo que sobra del redondeo va al que más decimales tenía).
   function porcentajes(t) {
     const exactos = BOLSILLOS.map(([k]) => (t[k] / t.ganado) * 100);
@@ -488,7 +578,7 @@
           <div><strong>${esc(L.nombreTipo(m))}</strong><p class="suave">${esc(L.fechaCorta(m.fecha))}</p></div>
           <div class="derecha"><span class="monto ${e < 0 ? 'menos' : 'mas'}">${e < 0 ? '−' : '+'}${$(Math.abs(e))}</span><p class="suave">al ahorro</p></div>
         </div>
-        ${m.tipo === 'pago' ? `<p class="detalle">Ganó ${$(m.ganado)} · diezmo ${$(m.diezmo)} · en mano ${$(m.libre)}</p>` : ''}
+        ${m.tipo === 'pago' ? `<p class="detalle">Ganó ${$(m.ganado)} · en mano ${$(m.diezmo + m.libre)} (diezmo ${$(m.diezmo)} + para gastar ${$(m.libre)})</p>` : ''}
         ${m.nota ? `<p class="detalle">${esc(m.nota)}</p>` : ''}
         <div class="fila">
           ${m.tipo === 'pago' ? `<button class="enlace" data-a="comprobante" data-id="${m.id}">Ver comprobante</button>` : ''}
@@ -524,7 +614,9 @@
     const tabs = [['movimientos', 'Movimientos'], ['tareas', 'Tareas'], ['metas', 'Metas'], ['datos', 'Datos']];
     const contenido = {
       movimientos: (x) => `<h2>Cómo crece su ahorro</h2>${bloqueGrafica(x)}<h2 class="aparte">Sus tres bolsillos</h2>${bloqueBolsillos(x)}<h2 class="aparte">Movimientos</h2>${bloqueMovimientos(x, true)}`,
-      tareas: (x) => bloqueTareas(x, true), metas: (x) => `${bloqueMetas(x, r, true)}<h2 class="aparte">Simulador de ahorro</h2>${bloqueSimulador(x, r)}`, datos: bloqueDatos,
+      tareas: (x) => `${bloqueTareas(x, true)}<h2 class="aparte">Bonos y multas</h2>${bloqueAjustes(x, true)}`,
+      metas: (x) => `${bloqueMetas(x, r, true)}<h2 class="aparte">Logros</h2>${bloqueLogros(x, true)}<h2 class="aparte">Simulador de ahorro</h2>${bloqueSimulador(x, r)}`,
+      datos: bloqueDatos,
     };
     return `
     <header class="barra">
@@ -540,7 +632,7 @@
       <section class="datos">
         <div><span>Ganado en total</span><b>${$(r.ganado)}</b></div>
         <div><span>Diezmado</span><b>${$(r.diezmado)}</b></div>
-        <div><span>Recibido en mano</span><b>${$(r.enMano)}</b></div>
+        <div><span>Recibido para gastar</span><b>${$(r.enMano)}</b></div>
         <div><span>Intereses ganados</span><b>${$(r.intereses)}</b></div>
         <div><span>Retirado del ahorro</span><b>${$(r.retirado)}</b></div>
         <div><span>Pagos recibidos</span><b>${r.pagos}</b></div>
@@ -556,7 +648,8 @@
       : `
       <section class="tarjeta"><h2>Cómo crece mi ahorro</h2>${bloqueGrafica(n)}</section>
       <section class="tarjeta"><h2>Mis tareas</h2>${bloqueTareas(n, false)}</section>
-      <section class="tarjeta"><h2>Mi próximo pago</h2>${bloqueProximoPago(n)}</section>
+      <section class="tarjeta"><h2>Mi próximo pago</h2>${bloqueProximoPago(n)}${bloqueAjustes(n, false)}</section>
+      <section class="tarjeta"><h2>Mis logros</h2>${bloqueLogros(n, false)}</section>
       <section class="tarjeta"><h2>Mis tres bolsillos</h2>${bloqueBolsillos(n)}</section>
       <section class="tarjeta"><h2>Mis metas</h2>${bloqueMetas(n, r, false)}</section>
       <section class="tarjeta"><h2>Simulador de ahorro</h2>${bloqueSimulador(n, r)}</section>
@@ -647,7 +740,7 @@
         ${n.tareas.length ? `
         <fieldset><legend>Tareas cumplidas</legend>
           <p class="suave">Vienen marcadas las que se marcaron durante la semana. Confirma o corrige.</p>
-          ${n.tareas.map((t) => `<label class="casilla"><input type="checkbox" name="tarea" value="${t.id}"${t.hecha ? ' checked' : ''}> ${esc(t.nombre)}</label>`).join('')}
+          ${n.tareas.map((t) => `<label class="casilla"><input type="checkbox" name="tarea" value="${t.id}"${t.hecha ? ' checked' : ''}> ${esc(t.nombre)}${L.esExtra(t) ? ` <span class="extra">extra +${$(t.bono)}</span>` : ''}</label>`).join('')}
           <button type="button" class="enlace" data-a="marcar-todas">Marcar todas</button>
         </fieldset>` : ''}
         <label>¿Cuánto decide ahorrar? (${Number.isFinite(n.ahorroPropuesto) ? `${esc(n.nombre)} propuso ${$(n.ahorroPropuesto)}; ` : ''}sugerido ${$(n.ahorroSugerido)})
@@ -671,13 +764,10 @@
   function recalcular() {
     const form = $modal.querySelector('form[data-form=pagar]');
     if (!form) return;
-    const { c, ahorro } = leerPago(form);
+    const { n, c, ahorro } = leerPago(form);
     const tope = ahorro > c.maxAhorro;
     document.getElementById('calculo').innerHTML = `
-      <div><span>Ganado${c.tareasTotal ? ` (${c.tareasCumplidas} de ${c.tareasTotal} tareas)` : ''}</span><b>${$(c.ganado)}</b></div>
-      <div><span>Diezmo (10%)</span><b>− ${$(c.diezmo)}</b></div>
-      <div><span>Ahorro</span><b>− ${$(c.ahorro)}</b></div>
-      <div class="final"><span>Le entregas en mano</span><b>${$(c.libre)}</b></div>
+      ${lineasPago(c, n.ajustes, 'Ganado', 'Le entregas en mano')}
       ${tope ? `<p class="error">Lo máximo que puede ahorrar en este pago es ${$(c.maxAhorro)}.</p>` : ''}`;
   }
 
@@ -737,13 +827,8 @@
         <p class="suave">Comprobante de pago</p>
         <h2>${esc(n.nombre)}</h2>
         <p class="suave">${esc(L.fechaLarga(m.fecha))}</p>
-        ${m.tareas && m.tareas.length ? `<ul class="lista chica">${m.tareas.map((t) => `<li>${t.cumplida ? '✅' : '❌'} ${esc(t.nombre)}</li>`).join('')}</ul>` : ''}
-        <div class="calculo">
-          <div><span>Ganado</span><b>${$(m.ganado)}</b></div>
-          <div><span>Diezmo (10%)</span><b>− ${$(m.diezmo)}</b></div>
-          <div><span>Ahorro</span><b>− ${$(m.ahorro)}</b></div>
-          <div class="final"><span>En mano</span><b>${$(m.libre)}</b></div>
-        </div>
+        ${m.tareas && m.tareas.length ? `<ul class="lista chica">${m.tareas.map((t) => `<li>${t.cumplida ? '✅' : '❌'} ${esc(t.nombre)}${t.extra ? ` <span class="extra">extra +${$(t.extra)}</span>` : ''}</li>`).join('')}</ul>` : ''}
+        <div class="calculo">${lineasPago(m, m.ajustes, 'Ganado', 'Entregado en mano')}</div>
         <p class="suave">Total ahorrado hoy: <strong>${$(L.resumen(state, n.id).ahorrado)}</strong></p>
         ${m.nota ? `<p class="detalle">${esc(m.nota)}</p>` : ''}
       </div>
@@ -849,6 +934,7 @@
       return false;
     },
     'borrar-tarea': (id) => { const n = ninoActual(); n.tareas = n.tareas.filter((t) => t.id !== id); guardar(); },
+    'borrar-ajuste': (id) => { const n = ninoActual(); n.ajustes = (n.ajustes || []).filter((a) => a.id !== id); guardar(); },
     'borrar-meta': (id) => { const n = ninoActual(); n.metas = n.metas.filter((m) => m.id !== id); guardar(); },
     respaldo: () => {
       const a = document.createElement('a');
@@ -989,6 +1075,19 @@
       guardar(); ui.pantalla = 'inicio'; aviso('Niño agregado. Créale su PIN en Ver cuenta → Datos.');
     },
     tarea: (d) => { ninoActual().tareas.push({ id: L.uid(), nombre: d.nombre.trim() }); guardar(); },
+    'tarea-extra': (d) => {
+      const bono = Number(d.bono);
+      if (!(bono > 0)) { aviso('Escribe cuánto paga la tarea extra.'); return false; }
+      ninoActual().tareas.push({ id: L.uid(), nombre: d.nombre.trim(), bono });
+      guardar();
+    },
+    ajuste: (d) => {
+      const monto = Number(d.monto);
+      if (!(monto > 0) || !['bono', 'multa'].includes(d.tipo)) { aviso('Escribe un monto mayor que cero.'); return false; }
+      const n = ninoActual();
+      n.ajustes = (n.ajustes || []).concat({ id: L.uid(), tipo: d.tipo, monto, motivo: d.motivo.trim(), fecha: L.hoy() });
+      guardar(); aviso(d.tipo === 'bono' ? 'Bono agregado al próximo pago' : 'Multa agregada al próximo pago');
+    },
     meta: (d) => {
       ninoActual().metas.push({ id: L.uid(), nombre: d.nombre.trim(), precio: Number(d.precio) }); guardar();
     },

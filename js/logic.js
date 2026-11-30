@@ -67,12 +67,27 @@
       .sort((a, b) => (a.fecha === b.fecha ? 0 : a.fecha < b.fecha ? 1 : -1));
 
   // ---------- Cálculo de un pago ----------
-  // cumplidasIds: ids de las tareas activas que sí cumplió. ahorroDeseado: lo que decide ahorrar.
+  // Tareas normales: reparten el sueldo. Tareas extra (con `bono`): pagan aparte y se hacen una vez.
+  const esExtra = (t) => Number(t.bono) > 0;
+  const sumar = (lista, campo) => lista.reduce((s, x) => s + (Number(x[campo]) || 0), 0);
+
+  // cumplidasIds: ids de las tareas que sí cumplió. ahorroDeseado: lo que decide ahorrar.
+  // Bonos y multas pendientes (nino.ajustes) entran en este pago. El diezmo sale de todo lo ganado.
+  // Una multa nunca deja el pago por debajo de cero: lo que no alcanza a descontarse se pierde.
   function calcularPago(nino, cumplidasIds, ahorroDeseado) {
-    const tareas = nino.tareas;
-    const total = tareas.length;
-    const cumplidas = tareas.filter((t) => cumplidasIds.includes(t.id)).length;
-    const ganado = total === 0 ? nino.sueldo : redondear((nino.sueldo * cumplidas) / total, 100);
+    const hechas = cumplidasIds || [];
+    const regulares = nino.tareas.filter((t) => !esExtra(t));
+    const extras = nino.tareas.filter(esExtra).filter((t) => hechas.includes(t.id));
+    const total = regulares.length;
+    const cumplidas = regulares.filter((t) => hechas.includes(t.id)).length;
+    const base = total === 0 ? nino.sueldo : redondear((nino.sueldo * cumplidas) / total, 100);
+    const porExtras = sumar(extras, 'bono');
+    const ajustes = nino.ajustes || [];
+    const bonos = sumar(ajustes.filter((a) => a.tipo === 'bono'), 'monto');
+    const multasPendientes = sumar(ajustes.filter((a) => a.tipo === 'multa'), 'monto');
+    const bruto = base + porExtras + bonos;
+    const multas = Math.min(multasPendientes, bruto);
+    const ganado = bruto - multas;
     const diezmo = redondear(ganado * DIEZMO, 100);
     const maxAhorro = ganado - diezmo;
     // Sin monto explícito vale lo que el niño propuso y, si no propuso nada, lo sugerido.
@@ -80,7 +95,8 @@
       : Number.isFinite(nino.ahorroPropuesto) ? nino.ahorroPropuesto : nino.ahorroSugerido;
     ahorro = Math.max(0, Math.min(Math.round(ahorro), maxAhorro));
     return {
-      sueldoBase: nino.sueldo, tareasTotal: total, tareasCumplidas: cumplidas,
+      sueldoBase: nino.sueldo, tareasTotal: total, tareasCumplidas: cumplidas, extrasHechas: extras.length,
+      base, porExtras, bonos, multas, multasPendientes,
       ganado, diezmo, ahorro, maxAhorro, libre: ganado - diezmo - ahorro,
     };
   }
@@ -168,6 +184,47 @@
     return { total: reparto(pagos), ultimo: reparto(pagos.slice(-1)), pagos: pagos.length };
   }
 
+  // ---------- Logros y rachas (se calculan de los movimientos; no se guardan) ----------
+  // Un pago es "completo" cuando tenía tareas normales y las cumplió todas.
+  function pagoCompleto(m) {
+    const normales = (m.tareas || []).filter((t) => !t.extra);
+    return normales.length > 0 && normales.every((t) => t.cumplida);
+  }
+
+  function logros(state, ninoId, fecha) {
+    const f = fecha || hoy();
+    const nino = buscarNino(state, ninoId);
+    const movs = state.movimientos.filter((m) => m.ninoId === ninoId)
+      .slice().sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0));
+    const pagos = movs.filter((m) => m.tipo === 'pago');
+    let racha = 0;
+    for (let i = pagos.length - 1; i >= 0 && pagoCompleto(pagos[i]); i--) racha += 1;
+    let mejor = 0;
+    let seguidos = 0;
+    for (const m of pagos) { seguidos = pagoCompleto(m) ? seguidos + 1 : 0; mejor = Math.max(mejor, seguidos); }
+    const maxAhorro = Math.max(0, ...serieAhorro(state, ninoId, f).map((p) => p.saldo));
+    const ahorrado = resumen(state, ninoId).ahorrado;
+    const retiros = movs.filter((m) => m.tipo === 'retiro');
+    const desde = retiros.length ? retiros[retiros.length - 1].fecha : movs.length ? movs[0].fecha : f;
+    const diasSinRetiro = Math.round((parseFecha(f) - parseFecha(desde)) / 86400000);
+    const metas = (nino && nino.metas) || [];
+    const sugerido = (nino && nino.ahorroSugerido) || 0;
+    const medallas = [
+      ['primer-pago', '💵', 'Primer sueldo', 'Recibe tu primer pago.', pagos.length >= 1],
+      ['perfecta', '⭐', 'Semana perfecta', 'Cumple todas tus tareas en un pago.', pagos.some(pagoCompleto)],
+      ['racha-4', '🔥', 'Racha de 4', 'Cumple todas tus tareas en 4 pagos seguidos.', mejor >= 4],
+      ['racha-10', '🏆', 'Racha de 10', 'Cumple todas tus tareas en 10 pagos seguidos.', mejor >= 10],
+      ['extra', '💪', 'Trabajo extra', 'Haz una tarea extra.', pagos.some((m) => (m.tareas || []).some((t) => t.extra && t.cumplida))],
+      ['mas', '🐷', 'Más de lo pedido', 'Ahorra más de lo sugerido en un pago.', pagos.some((m) => m.ahorro > sugerido)],
+      ['meta', '🎯', 'Primera meta', 'Junta el dinero de una de tus metas.', metas.some((m) => m.precio <= maxAhorro)],
+      ['cien', '💰', '$100.000 ahorrados', 'Llega a tener $100.000 ahorrados.', maxAhorro >= 100000],
+      ['quinientos', '💎', '$500.000 ahorrados', 'Llega a tener $500.000 ahorrados.', maxAhorro >= 500000],
+      ['paciencia', '🌱', 'Paciencia', 'Pasa 3 meses sin retirar de tu ahorro.', ahorrado > 0 && diasSinRetiro >= 90],
+      ['fiel', '🙏', 'Fiel en lo poco', 'Diezma en 10 pagos.', pagos.filter((m) => m.diezmo > 0).length >= 10],
+    ].map(([id, icono, nombre, como, ganada]) => ({ id, icono, nombre, como, ganada: Boolean(ganada) }));
+    return { racha, mejor, medallas, ganadas: medallas.filter((m) => m.ganada).length };
+  }
+
   // ---------- Operaciones (modifican el estado y devuelven el movimiento) ----------
   function registrarPago(state, ninoId, { fecha, cumplidasIds, ahorro, nota }) {
     const nino = buscarNino(state, ninoId);
@@ -175,12 +232,18 @@
     const mov = {
       id: uid(), ninoId, fecha: fecha || hoy(), tipo: 'pago', nota: nota || '',
       sueldoBase: c.sueldoBase, ganado: c.ganado, diezmo: c.diezmo, ahorro: c.ahorro, libre: c.libre,
-      tareas: nino.tareas.map((t) => ({ nombre: t.nombre, cumplida: (cumplidasIds || []).includes(t.id) })),
+      base: c.base, porExtras: c.porExtras, bonos: c.bonos, multas: c.multas,
+      ajustes: (nino.ajustes || []).map((a) => ({ tipo: a.tipo, monto: a.monto, motivo: a.motivo })),
+      tareas: nino.tareas.map((t) => Object.assign(
+        { nombre: t.nombre, cumplida: (cumplidasIds || []).includes(t.id) }, esExtra(t) ? { extra: Number(t.bono) } : {})),
     };
     state.movimientos.push(mov);
-    // Empieza un periodo nuevo: tareas sin marcar y sin ahorro propuesto.
+    // Empieza un periodo nuevo: tareas sin marcar, sin ahorro propuesto y sin bonos ni multas pendientes.
+    // Las tareas extra que ya se pagaron desaparecen; las que no se hicieron siguen disponibles.
+    nino.tareas = nino.tareas.filter((t) => !(esExtra(t) && (cumplidasIds || []).includes(t.id)));
     for (const t of nino.tareas) t.hecha = false;
     nino.ahorroPropuesto = null;
+    nino.ajustes = [];
     // El siguiente pago queda para la próxima fecha que todavía no ha pasado.
     let prox = nino.proximoPago || mov.fecha;
     while (prox <= mov.fecha) prox = sumarDias(prox, diasFrecuencia(nino));
@@ -295,14 +358,22 @@
     const l = [`*Comprobante de pago · ${nino ? nino.nombre : ''}*`, fechaLarga(mov.fecha), ''];
     if (mov.tareas && mov.tareas.length) {
       l.push('Tareas:');
-      for (const t of mov.tareas) l.push(`${t.cumplida ? '✅' : '❌'} ${t.nombre}`);
+      for (const t of mov.tareas) l.push(`${t.cumplida ? '✅' : '❌'} ${t.nombre}${t.extra ? ` (extra ${dinero(t.extra)})` : ''}`);
       l.push('');
     }
+    const ajustes = mov.ajustes || [];
+    if (mov.porExtras || ajustes.length) {
+      l.push(`Sueldo por tareas: ${dinero(mov.base)}`);
+      if (mov.porExtras) l.push(`Tareas extra: +${dinero(mov.porExtras)}`);
+      for (const a of ajustes) l.push(`${a.tipo === 'bono' ? 'Bono' : 'Multa'}: ${a.tipo === 'bono' ? '+' : '−'}${dinero(a.monto)}${a.motivo ? ` (${a.motivo})` : ''}`);
+      if (mov.multas < sumar(ajustes.filter((a) => a.tipo === 'multa'), 'monto')) l.push(`(se descontaron solo ${dinero(mov.multas)} de multas: el pago no baja de cero)`);
+    }
     l.push(`Ganado: ${dinero(mov.ganado)}`);
-    if (mov.ganado !== mov.sueldoBase) l.push(`(sueldo completo: ${dinero(mov.sueldoBase)})`);
-    l.push(`Diezmo (10%): ${dinero(mov.diezmo)}`);
-    l.push(`Ahorro: ${dinero(mov.ahorro)}`);
-    l.push(`Recibes en mano: ${dinero(mov.libre)}`);
+    if (!ajustes.length && !mov.porExtras && mov.ganado !== mov.sueldoBase) l.push(`(sueldo completo: ${dinero(mov.sueldoBase)})`);
+    l.push(`Ahorro (queda guardado): ${dinero(mov.ahorro)}`);
+    l.push(`Recibes en mano: ${dinero(mov.diezmo + mov.libre)}`);
+    l.push(`  · Diezmo (10%), para llevar a la iglesia: ${dinero(mov.diezmo)}`);
+    l.push(`  · Para gastar: ${dinero(mov.libre)}`);
     l.push('', `Total ahorrado hoy: ${dinero(saldo)}`);
     if (mov.nota) l.push('', mov.nota);
     return l.join('\n');
@@ -310,7 +381,7 @@
 
   root.Logic = {
     DIEZMO, hoy, sumarDias, proximoSabado, uid, diasFrecuencia, estadoInicial, agregarNino, buscarNino,
-    movimientosDe, calcularPago, hechasDe, accionNino, resumen, registrarPago, registrarRetiro, registrarAbono,
+    movimientosDe, calcularPago, esExtra, logros, hechasDe, accionNino, resumen, registrarPago, registrarRetiro, registrarAbono,
     resolverRetiro, simularAhorro, semanasParaMeta, serieAhorro, bolsillos,
     aplicarInteres, interesYaAplicado, eliminarMovimiento, dinero, fechaLarga, fechaCorta,
     nombreTipo, efectoAhorro, textoComprobante,

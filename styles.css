@@ -162,3 +162,22 @@ h2.aparte { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--bor
 .bolsillos .derecha { white-space: nowrap; }
 
 .formulario.aparte, div.aparte { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--borde); display: grid; gap: 12px; }
+
+/* Tareas extra, bonos y multas */
+.extra { font-size: 0.8rem; font-weight: 700; color: var(--bien); background: #e7f6ef; border-radius: 99px; padding: 2px 8px; white-space: nowrap; }
+h3.sub { font-size: 0.95rem; margin: 18px 0 4px; }
+.agregar-ajuste { margin-top: 12px; }
+.agregar-ajuste .fila { flex-wrap: nowrap; }
+.agregar-ajuste select { width: auto; }
+.agregar-ajuste .fila input { flex: 1; min-width: 0; }
+
+/* Logros */
+.racha { font-size: 1.05rem; }
+.medallas { list-style: none; margin: 10px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.medalla { display: flex; gap: 10px; align-items: center; padding: 10px; border: 1px solid var(--borde); border-radius: 12px; }
+.medalla .icono { font-size: 1.6rem; line-height: 1; }
+.medalla strong { display: block; font-size: 0.9rem; }
+.medalla .suave { display: block; font-size: 0.78rem; }
+.medalla.bloqueada { background: var(--fondo); }
+.medalla.bloqueada strong { color: var(--suave); }
+.calculo .parte { font-size: 0.9rem; color: var(--suave); padding-left: 12px; }
