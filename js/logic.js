@@ -81,7 +81,8 @@
   function calcularPago(nino, cumplidasIds, ahorroDeseado, evid) {
     const hechas = cumplidasIds || [];
     const regulares = nino.tareas.filter((t) => !esExtra(t));
-    const conFotos = Array.isArray(evid);
+    // Los periodos que terminaron antes de empezar con fotos se pagan como antes (marcando tareas).
+    const conFotos = Array.isArray(evid) && periodo(nino).fin >= FOTOS_DESDE;
     const total = conFotos ? regulares.length * periodo(nino).diasHabiles : regulares.length;
     let cumplidas, base, porExtras, extrasHechas;
     let porTarea = [];
@@ -123,6 +124,7 @@
 
   // ---------- Tareas con foto ----------
   const DIAS_HABILES_SEMANA = 6;                            // lunes a sábado
+  const FOTOS_DESDE = '2026-11-30';                         // primer día con tareas por foto
   const esHabil = (fecha) => parseFecha(fecha).getDay() !== 0;
   // El periodo que se paga en nino.proximoPago: los 7 (o 28) días que terminan ese sábado.
   function periodo(nino) {

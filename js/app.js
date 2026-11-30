@@ -1052,7 +1052,12 @@
       <h2>Pagar a ${esc(n.nombre)}</h2>
       <form data-form="pagar" data-id="${n.id}" class="formulario">
         <label>Fecha<input name="fecha" type="date" value="${L.hoy()}" required></label>
-        ${resumenFotosPago(n, c)}
+        ${c.conFotos ? resumenFotosPago(n, c) : n.tareas.length ? `
+        <fieldset><legend>Tareas cumplidas</legend>
+          <p class="suave">Este periodo es de antes de las fotos: marca las tareas que cumplió.</p>
+          ${n.tareas.map((t) => `<label class="casilla"><input type="checkbox" name="tarea" value="${t.id}"${t.hecha ? ' checked' : ''}> ${esc(t.nombre)}${L.esExtra(t) ? ` <span class="extra">extra +${$(t.bono)}</span>` : ''}</label>`).join('')}
+          <button type="button" class="enlace" data-a="marcar-todas">Marcar todas</button>
+        </fieldset>` : ''}
         <label>¿Cuánto decide ahorrar? (${Number.isFinite(n.ahorroPropuesto) ? `${esc(n.nombre)} propuso ${$(n.ahorroPropuesto)}; ` : ''}sugerido ${$(n.ahorroSugerido)})
           <input name="ahorro" type="number" min="0" step="100" inputmode="numeric" value="${c.ahorro}" required></label>
         <div class="calculo" id="calculo"></div>
