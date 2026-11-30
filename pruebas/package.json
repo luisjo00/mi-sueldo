@@ -1,0 +1,13 @@
+{
+  "name": "mi-sueldo-pruebas",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "seguridad": "node probar-seguridad.mjs",
+    "fotos": "node probar-fotos.mjs",
+    "nube": "node nube-simulada.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.3.16"
+  }
+}
