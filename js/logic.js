@@ -78,7 +78,10 @@
   // Con `evid` (lista de fotos calificadas), las tareas se pagan por foto: cada tarea de cada día de
   // lunes a sábado vale sueldo ÷ (días del periodo × tareas), por el porcentaje que le diste. Un día
   // sin foto o sin calificar vale 0. Las tareas extra pagan su valor por el porcentaje.
-  function calcularPago(nino, cumplidasIds, ahorroDeseado, evid) {
+  // ajustePago (lo elige el administrador al pagar): { modo: 'dias', dias } paga el sueldo por los días
+  // trabajados (dias ÷ días del periodo); { modo: 'monto', monto } fija lo ganado a mano y reemplaza
+  // tareas, extras, bonos y multas.
+  function calcularPago(nino, cumplidasIds, ahorroDeseado, evid, ajustePago) {
     const hechas = cumplidasIds || [];
     const regulares = nino.tareas.filter((t) => !esExtra(t));
     // Los periodos que terminaron antes de empezar con fotos se pagan como antes (marcando tareas).
@@ -105,8 +108,21 @@
     const ajustes = nino.ajustes || [];
     const bonos = sumar(ajustes.filter((a) => a.tipo === 'bono'), 'monto');
     const multasPendientes = sumar(ajustes.filter((a) => a.tipo === 'multa'), 'monto');
-    const bruto = base + porExtras + bonos;
-    const multas = Math.min(multasPendientes, bruto);
+    let porDias = null;
+    let manual = false;
+    let bonosAplicados = bonos;
+    let multasAplicables = multasPendientes;
+    if (ajustePago && ajustePago.modo === 'dias') {
+      const totalDias = periodo(nino).diasHabiles;
+      const dias = Math.max(0, Math.min(totalDias, Math.round(Number(ajustePago.dias) || 0)));
+      base = redondear((nino.sueldo * dias) / totalDias, 100);
+      porDias = { dias, total: totalDias };
+    } else if (ajustePago && ajustePago.modo === 'monto') {
+      base = Math.max(0, Math.round(Number(ajustePago.monto) || 0));
+      porExtras = 0; bonosAplicados = 0; multasAplicables = 0; manual = true;
+    }
+    const bruto = base + porExtras + bonosAplicados;
+    const multas = Math.min(multasAplicables, bruto);
     const ganado = bruto - multas;
     const diezmo = redondear(ganado * DIEZMO, 100);
     const maxAhorro = ganado - diezmo;
@@ -117,7 +133,7 @@
     return {
       sueldoBase: nino.sueldo, tareasTotal: total, tareasCumplidas: cumplidas, extrasHechas,
       conFotos, porTarea, extrasDetalle, pendientes,
-      base, porExtras, bonos, multas, multasPendientes,
+      base, porExtras, bonos: bonosAplicados, multas, multasPendientes, porDias, manual,
       ganado, diezmo, ahorro, maxAhorro, libre: ganado - diezmo - ahorro,
     };
   }
@@ -172,6 +188,19 @@
       return { id: t.id, nombre: t.nombre, bono: Number(t.bono), pct, valor: redondear((Number(t.bono) * pct) / 100, 100) };
     }).filter(Boolean);
     return { periodo: p, normales, porTarea, extras, pendientes: del.filter((e) => e.pct == null) };
+  }
+
+  // Días trabajados que el administrador fue marcando en el periodo actual (para pagar por días).
+  function diasMarcados(nino) {
+    const p = periodo(nino);
+    return (nino.diasTrabajados || []).filter((f) => f >= p.inicio && f <= p.fin && esHabil(f));
+  }
+  // Días hábiles (lunes a sábado) del periodo actual.
+  function diasDelPeriodo(nino) {
+    const p = periodo(nino);
+    const dias = [];
+    for (let f = p.inicio; f <= p.fin; f = sumarDias(f, 1)) if (esHabil(f)) dias.push(f);
+    return dias;
   }
 
   // ---------- Lo que un niño puede cambiar de su propia cuenta ----------
@@ -404,9 +433,10 @@
   }
 
   // ---------- Operaciones (modifican el estado y devuelven el movimiento) ----------
-  function registrarPago(state, ninoId, { fecha, cumplidasIds, ahorro, nota, evid }) {
+  function registrarPago(state, ninoId, { fecha, cumplidasIds, ahorro, nota, evid, ajustePago }) {
     const nino = buscarNino(state, ninoId);
-    const c = calcularPago(nino, cumplidasIds || [], ahorro, evid);
+    const c = calcularPago(nino, cumplidasIds || [], ahorro, evid, ajustePago);
+    const finPeriodo = periodo(nino).fin;
     const mov = {
       id: uid(), ninoId, fecha: fecha || hoy(), tipo: 'pago', nota: nota || '',
       sueldoBase: c.sueldoBase, ganado: c.ganado, diezmo: c.diezmo, ahorro: c.ahorro, libre: c.libre,
@@ -427,6 +457,12 @@
     for (const t of nino.tareas) t.hecha = false;
     nino.ahorroPropuesto = null;
     nino.ajustes = [];
+    if (c.porDias) mov.porDias = c.porDias;
+    if (c.manual) mov.manual = true;
+    // Pagado por días o a mano: el detalle por tarea no aplica (solo se dejan las extras).
+    if (c.porDias || c.manual) mov.tareas = mov.tareas.filter((t) => t.extra);
+    // Los días trabajados marcados de este periodo ya quedaron pagados.
+    nino.diasTrabajados = (nino.diasTrabajados || []).filter((f) => f > finPeriodo);
     // El siguiente pago queda para la próxima fecha que todavía no ha pasado.
     let prox = nino.proximoPago || mov.fecha;
     while (prox <= mov.fecha) prox = sumarDias(prox, diasFrecuencia(nino));
@@ -580,8 +616,10 @@
       l.push('');
     }
     const ajustes = mov.ajustes || [];
-    if (!mov.manual && (mov.porExtras || ajustes.length)) {
-      l.push(`Sueldo por tareas: ${dinero(mov.base)}`);
+    if (!mov.manual && (mov.porExtras || ajustes.length || mov.porDias)) {
+      l.push(mov.porDias
+        ? `Sueldo por días (${mov.porDias.dias} de ${mov.porDias.total}): ${dinero(mov.base)}`
+        : `Sueldo por tareas: ${dinero(mov.base)}`);
       if (mov.porExtras) l.push(`Tareas extra: +${dinero(mov.porExtras)}`);
       for (const a of ajustes) l.push(`${a.tipo === 'bono' ? 'Bono' : 'Multa'}: ${a.tipo === 'bono' ? '+' : '−'}${dinero(a.monto)}${a.motivo ? ` (${a.motivo})` : ''}`);
       if (mov.multas < sumar(ajustes.filter((a) => a.tipo === 'multa'), 'monto')) l.push(`(se descontaron solo ${dinero(mov.multas)} de multas: el pago no baja de cero)`);
@@ -601,7 +639,7 @@
   root.Logic = {
     DIEZMO, hoy, sumarDias, proximoSabado, uid, diasFrecuencia, estadoInicial, agregarNino, buscarNino,
     movimientosDe, calcularPago, esExtra, logros, hechasDe, esHabil, periodo, valorTareaDia, valorEvidencia,
-    dineroDelDia, fotosDelPeriodo, pagosDeLaSemana, billetes, recordatorioIcs,
+    dineroDelDia, fotosDelPeriodo, diasMarcados, diasDelPeriodo, pagosDeLaSemana, billetes, recordatorioIcs,
     mesesDe, nombreMes, resumenMes, textoResumenMes, accionNino, resumen, registrarPago, registrarRetiro, registrarAbono, editarMovimiento,
     resolverRetiro, simularAhorro, semanasParaMeta, serieAhorro, bolsillos,
     aplicarInteres, interesYaAplicado, eliminarMovimiento, dinero, fechaLarga, fechaCorta,

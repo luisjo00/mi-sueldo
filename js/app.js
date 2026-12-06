@@ -589,6 +589,7 @@
     const racha = L.logros(state, n.id).racha;
     const partes = [
       normales.length ? fotosDeHoy(n, normales) : '',
+      L.diasMarcados(n).length ? `Días trabajados: ${L.diasMarcados(n).length} de ${L.periodo(n).diasHabiles}` : '',
       extras.length ? `${extras.length} ${extras.length === 1 ? 'tarea extra' : 'tareas extra'}` : '',
       total('bono') ? `Bonos +${$(total('bono'))}` : '',
       total('multa') ? `Multas −${$(total('multa'))}` : '',
@@ -600,16 +601,16 @@
 
   // Desglose de un pago (el que se calcula ahora o uno ya registrado).
   function lineasPago(c, ajustes, etiquetaGanado, etiquetaMano) {
-    const conDesglose = !c.manual && (c.porExtras || (ajustes && ajustes.length));
+    const conDesglose = !c.manual && (c.porExtras || (ajustes && ajustes.length) || c.porDias);
     const multasPedidas = (ajustes || []).filter((a) => a.tipo === 'multa').reduce((s, a) => s + a.monto, 0);
     return `
       ${conDesglose ? `
-      <div><span>Sueldo por tareas${c.tareasTotal ? ` (${c.tareasCumplidas} de ${c.tareasTotal})` : ''}</span><b>${$(c.base)}</b></div>
+      <div><span>${c.porDias ? `Sueldo por días (${c.porDias.dias} de ${c.porDias.total})` : `Sueldo por tareas${c.tareasTotal ? ` (${c.tareasCumplidas} de ${c.tareasTotal})` : ''}`}</span><b>${$(c.base)}</b></div>
       ${c.porExtras ? `<div><span>Tareas extra</span><b>+ ${$(c.porExtras)}</b></div>` : ''}
       ${(ajustes || []).map((a) => `<div><span>${a.tipo === 'bono' ? 'Bono' : 'Multa'}${a.motivo ? `: ${esc(a.motivo)}` : ''}</span><b>${a.tipo === 'bono' ? '+' : '−'} ${$(a.monto)}</b></div>`).join('')}
       ${c.multas < multasPedidas ? `<p class="suave">Las multas solo pueden descontar hasta ${$(c.multas)}: el pago no baja de cero.</p>` : ''}
       <div class="final"><span>${etiquetaGanado}</span><b>${$(c.ganado)}</b></div>`
-      : `<div><span>${etiquetaGanado}${c.tareasTotal ? ` (${c.tareasCumplidas} de ${c.tareasTotal} tareas)` : ''}</span><b>${$(c.ganado)}</b></div>`}
+      : `<div><span>${etiquetaGanado}${c.manual ? ' (monto a mano)' : c.tareasTotal ? ` (${c.tareasCumplidas} de ${c.tareasTotal} tareas)` : ''}</span><b>${$(c.ganado)}</b></div>`}
       <div><span>Ahorro (queda guardado)</span><b>− ${$(c.ahorro)}</b></div>
       <div class="final"><span>${etiquetaMano}</span><b>${$(c.diezmo + c.libre)}</b></div>
       <div class="parte"><span>Diezmo (10%), para llevar a la iglesia</span><b>${$(c.diezmo)}</b></div>
@@ -925,7 +926,7 @@
     const tabs = [['movimientos', 'Movimientos'], ['tareas', 'Tareas'], ['metas', 'Metas'], ['datos', 'Datos']];
     const contenido = {
       movimientos: (x) => `<button class="btn ancho" data-a="resumen-mes" data-id="${x.id}">📅 Resumen del mes</button><h2 class="aparte">Cómo crece su ahorro</h2>${bloqueGrafica(x)}<h2 class="aparte">Sus tres bolsillos</h2>${bloqueBolsillos(x)}<h2 class="aparte">Movimientos</h2>${bloqueMovimientos(x, true)}`,
-      tareas: (x) => `<h2>Esta semana</h2>${bloqueSemana(x)}<h2 class="aparte">Tareas</h2>${bloqueTareas(x, true)}<h2 class="aparte">Bonos y multas</h2>${bloqueAjustes(x, true)}`,
+      tareas: (x) => `<h2>Días trabajados</h2>${bloqueDiasTrabajados(x)}<h2 class="aparte">Esta semana</h2>${bloqueSemana(x)}<h2 class="aparte">Tareas</h2>${bloqueTareas(x, true)}<h2 class="aparte">Bonos y multas</h2>${bloqueAjustes(x, true)}`,
       metas: (x) => `${bloqueMetas(x, r, true)}<h2 class="aparte">Logros</h2>${bloqueLogros(x, true)}<h2 class="aparte">Simulador de ahorro</h2>${bloqueSimulador(x, r)}`,
       datos: bloqueDatos,
     };
@@ -1059,6 +1060,7 @@
           ${n.tareas.map((t) => `<label class="casilla"><input type="checkbox" name="tarea" value="${t.id}"${t.hecha ? ' checked' : ''}> ${esc(t.nombre)}${L.esExtra(t) ? ` <span class="extra">extra +${$(t.bono)}</span>` : ''}</label>`).join('')}
           <button type="button" class="enlace" data-a="marcar-todas">Marcar todas</button>
         </fieldset>` : ''}
+        ${modoDePago(n, c)}
         <label>¿Cuánto decide ahorrar? (${Number.isFinite(n.ahorroPropuesto) ? `${esc(n.nombre)} propuso ${$(n.ahorroPropuesto)}; ` : ''}sugerido ${$(n.ahorroSugerido)})
           <input name="ahorro" type="number" min="0" step="100" inputmode="numeric" value="${c.ahorro}" required></label>
         <div class="calculo" id="calculo"></div>
@@ -1074,7 +1076,10 @@
     const cumplidasIds = [...form.querySelectorAll('input[name=tarea]:checked')].map((i) => i.value);
     const valor = form.elements.ahorro.value;
     const ahorro = valor === '' ? 0 : Number(valor);
-    return { n, cumplidasIds, ahorro, c: L.calcularPago(n, cumplidasIds, ahorro, evid) };
+    const modo = (form.querySelector('input[name=modo]:checked') || {}).value || 'auto';
+    const ajustePago = modo === 'dias' ? { modo, dias: form.elements.dias.value }
+      : modo === 'monto' ? { modo, monto: form.elements.monto.value } : null;
+    return { n, cumplidasIds, ahorro, ajustePago, c: L.calcularPago(n, cumplidasIds, ahorro, evid, ajustePago) };
   }
 
   function recalcular() {
@@ -1150,6 +1155,40 @@
         <button class="btn" data-a="copiar-resumen" data-id="${n.id}|${elegido}">Copiar</button>
         <a class="btn primario" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(texto)}">Enviar por WhatsApp</a>
       </div>`);
+  }
+
+  // En la ventana de pago: según las fotos/tareas, por días trabajados o un monto a mano.
+  function modoDePago(n, c) {
+    const p = L.periodo(n);
+    const marcados = L.diasMarcados(n).length;
+    const porDias = marcados > 0;
+    return `
+      <fieldset class="modo-pago"><legend>¿Cómo se paga este periodo?</legend>
+        <label class="casilla"><input type="radio" name="modo" value="auto"${porDias ? '' : ' checked'}> ${c.conFotos ? 'Según las fotos calificadas' : 'Según las tareas marcadas'}</label>
+        <label class="casilla"><input type="radio" name="modo" value="dias"${porDias ? ' checked' : ''}> Por días trabajados:
+          <input class="corto" name="dias" type="number" min="0" max="${p.diasHabiles}" inputmode="numeric" value="${porDias ? marcados : p.diasHabiles}"> de ${p.diasHabiles}</label>
+        ${porDias ? `<p class="suave">Marcaste ${marcados} ${marcados === 1 ? 'día trabajado' : 'días trabajados'} en este periodo.</p>` : ''}
+        <label class="casilla"><input type="radio" name="modo" value="monto"> Monto a mano:
+          <input class="corto" name="monto" type="number" min="0" step="100" inputmode="numeric" value="${n.sueldo}"></label>
+        <p class="suave">Por días se suman los bonos, las extras y las multas; el monto a mano los reemplaza. El diezmo y lo demás se recalculan solos.</p>
+      </fieldset>`;
+  }
+
+  // Días trabajados del periodo, para ir marcándolos (sirve sobre todo para el pago de cada 4 semanas).
+  function bloqueDiasTrabajados(n) {
+    const dias = L.diasDelPeriodo(n);
+    const marcados = L.diasMarcados(n);
+    const hoy = L.hoy();
+    const semanas = [];
+    for (let i = 0; i < dias.length; i += 6) semanas.push(dias.slice(i, i + 6));
+    return `
+      <p class="suave">Toca cada día que trabajó (${esc(L.fechaCorta(dias[0]))} al ${esc(L.fechaCorta(dias[dias.length - 1]))}). Al pagar se usa este número.</p>
+      <p><strong>${marcados.length} de ${dias.length} días</strong> · ${$(Math.round((n.sueldo * marcados.length) / dias.length / 100) * 100)}</p>
+      ${semanas.map((s) => `<div class="dias">${s.map((f) => `
+        <button type="button" class="dia${marcados.includes(f) ? ' si' : ''}${f > hoy ? ' futuro' : ''}" data-a="dia-trabajado" data-id="${f}" aria-pressed="${marcados.includes(f) ? 'true' : 'false'}">
+          <span>${esc(L.fechaCorta(f).split(',')[0])}</span><b>${f.slice(8)}</b></button>`).join('')}</div>`).join('')}
+      <div class="fila"><button class="enlace" data-a="dias-hasta-hoy">Marcar todos hasta hoy</button>
+        <button class="enlace peligro" data-a="dias-ninguno">Quitar todos</button></div>`;
   }
 
   // Corregir un pago, retiro o abono.
@@ -1342,6 +1381,25 @@
       evid.forEach((e) => { if (ids.includes(e.id)) e.vista = true; });
       if (ids.length) S.marcarVistas(ids).catch(() => {});
     },
+    'dia-trabajado': (fecha) => {
+      const n = ninoActual();
+      const lista = n.diasTrabajados || [];
+      n.diasTrabajados = lista.includes(fecha) ? lista.filter((f) => f !== fecha) : lista.concat(fecha).sort();
+      guardar();
+    },
+    'dias-hasta-hoy': () => {
+      const n = ninoActual();
+      const hoy = L.hoy();
+      const nuevos = L.diasDelPeriodo(n).filter((f) => f <= hoy);
+      n.diasTrabajados = [...new Set((n.diasTrabajados || []).concat(nuevos))].sort();
+      guardar();
+    },
+    'dias-ninguno': () => {
+      const n = ninoActual();
+      const delPeriodo = new Set(L.diasDelPeriodo(n));
+      n.diasTrabajados = (n.diasTrabajados || []).filter((f) => !delPeriodo.has(f));
+      guardar();
+    },
     'borrar-criterio': (id) => {
       const [tareaId, i] = String(id).split('|');
       const t = ninoActual().tareas.find((x) => x.id === tareaId);
@@ -1374,6 +1432,13 @@
     if (acciones[a](el.dataset.id) !== false) render();
   });
 
+  $modal.addEventListener('input', (ev) => {
+    const nombre = ev.target.name;
+    if ((nombre === 'dias' || nombre === 'monto') && ev.target.closest('form[data-form="pagar"]')) {
+      const radio = ev.target.closest('form').querySelector(`input[name=modo][value="${nombre}"]`);
+      if (radio) radio.checked = true;
+    }
+  });
   $modal.addEventListener('input', recalcular);
   $modal.addEventListener('input', recalcularEdicion);
   // Revisión: al marcar criterios se propone el porcentaje; el dinero se actualiza al escribir.
@@ -1460,9 +1525,9 @@
       ui.perfil = null;
     }),
     pagar: (d, form) => {
-      const { n, cumplidasIds, ahorro, c } = leerPago(form);
+      const { n, cumplidasIds, ahorro, ajustePago, c } = leerPago(form);
       if (ahorro > c.maxAhorro) return false; // el aviso ya está en pantalla
-      const mov = L.registrarPago(state, n.id, { fecha: d.fecha, cumplidasIds, ahorro, nota: d.nota.trim(), evid });
+      const mov = L.registrarPago(state, n.id, { fecha: d.fecha, cumplidasIds, ahorro, nota: d.nota.trim(), evid, ajustePago });
       guardar(); render(); modalComprobante(mov.id);
       return false;
     },

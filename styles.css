@@ -223,3 +223,14 @@ form.formulario.agregar { margin-top: 12px; display: grid; gap: 8px; }
 .semana td.nada { color: var(--suave); }
 .semana td.dinero { font-weight: 700; text-align: right; }
 .camara [hidden], [hidden] { display: none !important; }
+
+/* Pago por días y días trabajados */
+.modo-pago .casilla { flex-wrap: wrap; }
+label.casilla input.corto { width: 96px; height: 36px; min-height: 36px; }
+.dias { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 8px; }
+.dia { display: grid; justify-items: center; gap: 2px; padding: 6px 0; border: 1px solid var(--borde); border-radius: 10px;
+  background: var(--tarjeta); font: inherit; font-size: 0.75rem; color: var(--suave); cursor: pointer; }
+.dia b { font-size: 1rem; color: var(--texto); }
+.dia.si { background: var(--bien); border-color: var(--bien); color: #fff; }
+.dia.si b { color: #fff; }
+.dia.futuro { opacity: 0.5; }
