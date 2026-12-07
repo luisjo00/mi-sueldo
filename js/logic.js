@@ -520,6 +520,12 @@
     return r ? r.semanas : null;
   }
 
+  // WhatsApp de Colombia: 10 números que empiezan por 3. Devuelve el número limpio o null.
+  function telefonoValido(texto) {
+    const t = String(texto || '').replace(/[\s\-().]/g, '').replace(/^\+?57/, '');
+    return /^3\d{9}$/.test(t) ? t : null;
+  }
+
   // Corrige un pago, retiro o abono ya registrado. Valida todo antes de cambiar nada.
   // Pago: fecha, ganado (el diezmo se recalcula al 10%), ahorro y nota. Retiro/abono: fecha, monto y nota.
   const EDITABLES = ['pago', 'retiro', 'abono'];
@@ -640,7 +646,7 @@
     DIEZMO, hoy, sumarDias, proximoSabado, uid, diasFrecuencia, estadoInicial, agregarNino, buscarNino,
     movimientosDe, calcularPago, esExtra, logros, hechasDe, esHabil, periodo, valorTareaDia, valorEvidencia,
     dineroDelDia, fotosDelPeriodo, diasMarcados, diasDelPeriodo, pagosDeLaSemana, billetes, recordatorioIcs,
-    mesesDe, nombreMes, resumenMes, textoResumenMes, accionNino, resumen, registrarPago, registrarRetiro, registrarAbono, editarMovimiento,
+    mesesDe, nombreMes, resumenMes, textoResumenMes, accionNino, resumen, registrarPago, registrarRetiro, registrarAbono, editarMovimiento, telefonoValido,
     resolverRetiro, simularAhorro, semanasParaMeta, serieAhorro, bolsillos,
     aplicarInteres, interesYaAplicado, eliminarMovimiento, dinero, fechaLarga, fechaCorta,
     nombreTipo, efectoAhorro, textoComprobante,

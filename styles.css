@@ -234,3 +234,7 @@ label.casilla input.corto { width: 96px; height: 36px; min-height: 36px; }
 .dia.si { background: var(--bien); border-color: var(--bien); color: #fff; }
 .dia.si b { color: #fff; }
 .dia.futuro { opacity: 0.5; }
+
+/* Comprobante como imagen */
+.imagen-comprobante { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--borde); }
+.acciones-comprobante { flex-wrap: wrap; }

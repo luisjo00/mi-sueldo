@@ -912,6 +912,8 @@
         </select></label>
       <label>Ahorro sugerido por pago<input name="ahorroSugerido" type="number" min="0" step="100" inputmode="numeric" value="${n.ahorroSugerido}" required></label>
       <label>Próximo pago<input name="proximoPago" type="date" value="${esc(n.proximoPago)}" required></label>
+      <label>WhatsApp de ${esc(n.nombre)} (10 números, opcional)
+        <input name="telefono" type="tel" inputmode="tel" maxlength="16" value="${esc(n.telefono || '')}" placeholder="3001234567"></label>
       <label>PIN de ${esc(n.nombre)} (${conPin.includes(n.id) ? 'ya tiene; déjalo vacío para no cambiarlo' : 'todavía no tiene'})
         <input name="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" placeholder="4 a 6 números"></label>
       ${ui.error ? `<p class="error">${esc(ui.error)}</p>` : ''}
@@ -1230,26 +1232,130 @@
       ${libre < 0 ? `<p class="error">Lo máximo que puede ahorrar es ${$(ganado - diezmo)}.</p>` : ''}`;
   }
 
+  // ---------- Comprobante como imagen ----------
+  // Las filas del comprobante (las mismas cuentas que lineasPago) para dibujarlas.
+  function filasComprobante(m) {
+    const filas = [];
+    const ajustes = m.ajustes || [];
+    for (const t of m.tareas || []) {
+      const marca = t.pct != null ? `${t.pct}%` : t.cumplida ? '✓' : '✗';
+      filas.push({ tipo: 'tarea', izq: `${marca}  ${t.nombre}${t.extra ? ` (extra ${$(t.extra)})` : ''}`, bien: t.pct != null ? t.pct >= 80 : t.cumplida });
+    }
+    if ((m.tareas || []).length) filas.push({ tipo: 'espacio' });
+    if (!m.manual && (m.porExtras || ajustes.length || m.porDias)) {
+      filas.push({ izq: m.porDias ? `Sueldo por días (${m.porDias.dias} de ${m.porDias.total})` : 'Sueldo por tareas', der: $(m.base) });
+      if (m.porExtras) filas.push({ izq: 'Tareas extra', der: `+ ${$(m.porExtras)}` });
+      for (const a of ajustes) filas.push({ izq: `${a.tipo === 'bono' ? 'Bono' : 'Multa'}${a.motivo ? `: ${a.motivo}` : ''}`, der: `${a.tipo === 'bono' ? '+' : '−'} ${$(a.monto)}` });
+    }
+    filas.push({ izq: `Ganado${m.manual ? ' (corregido a mano)' : ''}`, der: $(m.ganado), fuerte: true, raya: true });
+    filas.push({ izq: 'Ahorro (queda guardado)', der: `− ${$(m.ahorro)}` });
+    filas.push({ izq: 'Recibes en mano', der: $(m.diezmo + m.libre), grande: true, raya: true });
+    filas.push({ izq: '· Diezmo (10%), para la iglesia', der: $(m.diezmo), suave: true });
+    filas.push({ izq: '· Para gastar', der: $(m.libre), suave: true });
+    return filas;
+  }
+
+  function dibujarComprobante(m) {
+    const n = L.buscarNino(state, m.ninoId);
+    const filas = filasComprobante(m);
+    const ancho = 1080;
+    const margen = 72;
+    const altoFila = (f) => (f.tipo === 'espacio' ? 18 : f.grande ? 78 : f.tipo === 'tarea' ? 50 : 60);
+    const alto = 330 + filas.reduce((s, f) => s + altoFila(f), 0) + 170 + (m.nota ? 70 : 0);
+    const lienzo = document.createElement('canvas');
+    lienzo.width = ancho; lienzo.height = alto;
+    const g = lienzo.getContext('2d');
+    const fuente = (peso, tam) => `${peso} ${tam}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+    const recortar = (texto, max) => {
+      let t = texto;
+      while (t.length > 1 && g.measureText(t).width > max) t = t.slice(0, -2);
+      return t === texto ? t : `${t}…`;
+    };
+    // Fondo y cabecera con el color del niño
+    g.fillStyle = '#f4f5f9'; g.fillRect(0, 0, ancho, alto);
+    g.fillStyle = n.color || '#2f6fed'; g.fillRect(0, 0, ancho, 230);
+    g.fillStyle = '#fff';
+    g.font = fuente(600, 34); g.fillText('Comprobante de pago · Mi Sueldo', margen, 78);
+    g.font = fuente(800, 76); g.fillText(recortar(n.nombre, ancho - 2 * margen), margen, 160);
+    g.font = fuente(500, 32); g.fillText(L.fechaLarga(m.fecha), margen, 208);
+    // Filas
+    let y = 300;
+    for (const f of filas) {
+      const h = altoFila(f);
+      if (f.tipo === 'espacio') { y += h; continue; }
+      if (f.raya) { g.fillStyle = '#d5d9e3'; g.fillRect(margen, y - 6, ancho - 2 * margen, 2); y += 10; }
+      const base = y + h * 0.62;
+      if (f.tipo === 'tarea') {
+        g.font = fuente(500, 34);
+        g.fillStyle = f.bien ? '#12805c' : '#b42318';
+        g.fillText(recortar(f.izq, ancho - 2 * margen), margen, base);
+      } else {
+        g.font = fuente(f.grande ? 800 : f.fuerte ? 700 : 500, f.grande ? 50 : f.suave ? 32 : 38);
+        g.fillStyle = f.suave ? '#667085' : '#1f2a44';
+        g.textAlign = 'right';
+        const anchoDer = g.measureText(f.der).width;
+        g.fillText(f.der, ancho - margen, base);
+        g.textAlign = 'left';
+        g.fillText(recortar(f.izq, ancho - 2 * margen - anchoDer - 30), margen + (f.suave ? 24 : 0), base);
+      }
+      y += h;
+    }
+    // Pie: total ahorrado y nota
+    y += 30;
+    g.fillStyle = '#fff'; g.fillRect(margen - 20, y, ancho - 2 * (margen - 20), 100);
+    g.fillStyle = '#667085'; g.font = fuente(500, 32); g.fillText('Total ahorrado hoy', margen + 10, y + 62);
+    g.fillStyle = '#1f2a44'; g.font = fuente(800, 44); g.textAlign = 'right';
+    g.fillText($(L.resumen(state, n.id).ahorrado), ancho - margen - 10, y + 66); g.textAlign = 'left';
+    y += 130;
+    if (m.nota) { g.fillStyle = '#667085'; g.font = fuente(500, 30); g.fillText(recortar(m.nota, ancho - 2 * margen), margen, y + 20); }
+    return lienzo;
+  }
+
+  let imagenComprobante = null; // { file, url } del comprobante abierto
   function modalComprobante(movId) {
     const m = state.movimientos.find((x) => x.id === movId);
     if (!m) return;
     const n = L.buscarNino(state, m.ninoId);
-    const texto = L.textoComprobante(state, m);
+    const lienzo = dibujarComprobante(m);
+    const url = lienzo.toDataURL('image/png');
+    const corto = `Comprobante de pago de ${n.nombre} · ${L.fechaLarga(m.fecha)}: recibes ${$(m.diezmo + m.libre)} (diezmo ${$(m.diezmo)} + para gastar ${$(m.libre)}) y ahorraste ${$(m.ahorro)}.`;
+    imagenComprobante = { url, file: null, texto: corto };
+    lienzo.toBlob((b) => {
+      if (b && imagenComprobante && imagenComprobante.url === url) {
+        imagenComprobante.file = new File([b], `comprobante-${n.nombre}-${m.fecha}.png`.replace(/\s+/g, '-'), { type: 'image/png' });
+      }
+    }, 'image/png');
+    const tel = esAdmin() && n.telefono;
     abrirModal(`
-      <div class="comprobante" style="--color:${esc(n.color)}">
-        <p class="suave">Comprobante de pago</p>
-        <h2>${esc(n.nombre)}</h2>
-        <p class="suave">${esc(L.fechaLarga(m.fecha))}</p>
-        ${m.tareas && m.tareas.length ? `<ul class="lista chica">${m.tareas.map((t) => `<li>${t.pct != null ? `${t.pct}% ·` : t.cumplida ? '✅' : '❌'} ${esc(t.nombre)}${t.extra ? ` <span class="extra">extra +${$(t.extra)}</span>` : ''}</li>`).join('')}</ul>` : ''}
-        <div class="calculo">${lineasPago(m, m.ajustes, 'Ganado', 'Entregado en mano')}</div>
-        <p class="suave">Total ahorrado hoy: <strong>${$(L.resumen(state, n.id).ahorrado)}</strong></p>
-        ${m.nota ? `<p class="detalle">${esc(m.nota)}</p>` : ''}
-      </div>
-      <div class="fila fin">
+      <img class="imagen-comprobante" src="${url}" alt="Comprobante de pago de ${esc(n.nombre)} del ${esc(L.fechaLarga(m.fecha))}">
+      <div class="fila fin acciones-comprobante">
         <button class="btn" data-a="cerrar">Cerrar</button>
-        <button class="btn" data-a="copiar" data-id="${m.id}">Copiar</button>
-        <a class="btn primario" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(texto)}">Enviar por WhatsApp</a>
-      </div>`);
+        <button class="btn" data-a="descargar-comprobante">Descargar</button>
+        <button class="btn primario" data-a="compartir-comprobante">Enviar imagen</button>
+      </div>
+      ${tel ? `<p class="suave">Para mandarla a ${esc(n.nombre)}: toca <strong>Enviar imagen</strong> y elige WhatsApp y su chat, o
+        <a class="enlace" target="_blank" rel="noopener" href="https://wa.me/57${esc(n.telefono)}?text=${encodeURIComponent(corto)}">abre su chat</a> y pega la imagen descargada.</p>`
+        : esAdmin() ? `<p class="suave">Guarda el WhatsApp de ${esc(n.nombre)} en Ver cuenta → Datos para abrir su chat desde aquí.</p>` : ''}
+      <button class="enlace" data-a="copiar" data-id="${m.id}">Copiar como texto</button>`);
+  }
+
+  function descargarComprobante() {
+    if (!imagenComprobante) return;
+    const a = document.createElement('a');
+    a.href = imagenComprobante.url;
+    a.download = imagenComprobante.file ? imagenComprobante.file.name : 'comprobante.png';
+    a.click();
+  }
+  function compartirComprobante() {
+    const c = imagenComprobante;
+    if (!c) return;
+    // En el celular abre el menú de compartir (WhatsApp, etc.); si no se puede, se descarga.
+    if (c.file && navigator.canShare && navigator.canShare({ files: [c.file] })) {
+      navigator.share({ files: [c.file], text: c.texto }).catch(() => {});
+    } else {
+      descargarComprobante();
+      aviso('Imagen descargada: adjúntala en WhatsApp');
+    }
   }
 
   // ---------- Dibujar ----------
@@ -1331,6 +1437,8 @@
     comprobante: (id) => { modalComprobante(id); return false; },
     cerrar: () => { cerrarModal(); return false; },
     confirmar: () => { const f = alConfirmar; cerrarModal(); if (f) f(); },
+    'compartir-comprobante': () => { compartirComprobante(); return false; },
+    'descargar-comprobante': () => { descargarComprobante(); return false; },
     copiar: (id) => {
       const m = state.movimientos.find((x) => x.id === id);
       navigator.clipboard.writeText(L.textoComprobante(state, m)).then(
@@ -1415,7 +1523,7 @@
     },
   };
   // Lo que un niño puede tocar en su sesión; el resto es solo del administrador.
-  const PERMITIDO_NINO = ['salir', 'comprobante', 'cerrar', 'copiar', 'marcar-tarea', 'cancelar-retiro', 'resumen-mes', 'copiar-resumen',
+  const PERMITIDO_NINO = ['salir', 'comprobante', 'cerrar', 'copiar', 'compartir-comprobante', 'descargar-comprobante', 'marcar-tarea', 'cancelar-retiro', 'resumen-mes', 'copiar-resumen',
     'foto', 'tomar-foto', 'repetir-foto', 'enviar-foto', 'vistas'];
   const SOLO_NINO = ['cancelar-retiro', 'foto', 'tomar-foto', 'repetir-foto', 'enviar-foto', 'vistas'];
   const SIN_SESION = ['perfil', 'volver-perfiles', 'reintentar', 'instalar'];
@@ -1620,10 +1728,12 @@
     },
     datos: (d) => {
       if (d.pin && !pinValido(d.pin)) return 'El PIN debe tener de 4 a 6 números.';
+      const telefono = d.telefono.trim() ? L.telefonoValido(d.telefono) : '';
+      if (telefono === null) return 'El WhatsApp debe tener 10 números y empezar por 3 (por ejemplo 3001234567).';
       const n = ninoActual();
       Object.assign(n, {
         nombre: d.nombre.trim(), sueldo: Number(d.sueldo), frecuencia: d.frecuencia,
-        ahorroSugerido: Number(d.ahorroSugerido), proximoPago: d.proximoPago,
+        ahorroSugerido: Number(d.ahorroSugerido), proximoPago: d.proximoPago, telefono,
       });
       guardar();
       if (!d.pin) { aviso('Datos guardados'); return; }
