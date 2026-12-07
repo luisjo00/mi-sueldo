@@ -7,8 +7,9 @@
 --   * Dispositivos de confianza: un dispositivo nuevo debe escribir una vez el código de familia.
 --     Sin eso no ve los nombres ni puede probar ningún PIN.
 --   * El PIN solo viaja al entrar. Después se usa un token de sesión al azar, del que aquí solo se
---     guarda su huella: el del administrador vence a los 30 minutos sin uso (12 horas como máximo);
---     el de un niño, a los 30 días sin uso.
+--     guarda su huella: el del administrador no vence solo (decisión del administrador, 6-dic-2026);
+--     se cierra con Salir, al cambiar su PIN o el código, o con "cerrar en los demás dispositivos".
+--     El de un niño vence a los 30 días sin uso.
 --   * Los PIN y el código se guardan cifrados (bcrypt). Tras 5 intentos fallidos el perfil se bloquea
 --     15 minutos; si vuelve a pasar, 1 hora; después, 4 horas cada vez.
 --   * El PIN del administrador tiene 6 números; los de los niños, de 4 a 6.
@@ -162,7 +163,7 @@ create or replace function public.ms_sesion_nueva(p_perfil text, p_limitada bool
 language plpgsql security definer set search_path = public, extensions as $$
 declare t text := public.ms_token();
 begin
-  delete from public.ms_sesion where usada < now() - interval '30 days';
+  delete from public.ms_sesion where perfil <> 'admin' and usada < now() - interval '30 days';
   insert into public.ms_sesion (id, perfil, limitada) values (public.ms_huella(t), p_perfil, p_limitada);
   return t;
 end $$;
@@ -175,8 +176,7 @@ begin
   if p_token is null then return null; end if;
   select * into s from public.ms_sesion where id = public.ms_huella(p_token) for update;
   if not found then return null; end if;
-  if (s.perfil = 'admin' and (s.usada < now() - interval '30 minutes' or s.creada < now() - interval '12 hours'))
-     or s.usada < now() - interval '30 days' then
+  if s.perfil <> 'admin' and s.usada < now() - interval '30 days' then
     delete from public.ms_sesion where id = s.id;
     return null;
   end if;

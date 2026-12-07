@@ -156,13 +156,16 @@ assert.ok((await f('public.ms_entrar($1,$2,$3)', [d2, 'admin', '135790'])).ok, '
 const adm2 = (await f('public.ms_entrar($1,$2,$3)', [d2, 'admin', '135790'])).token;
 const nin2 = (await f('public.ms_entrar($1,$2,$3)', [d2, jul.id, '4321'])).token;
 await comoDueno("update public.ms_sesion set usada = now() - interval '31 minutes'");
-assert.equal((await f('public.ms_leer($1)', [adm2])).error, 'sesion', 'admin vence a los 30 min sin uso');
+assert.ok((await f('public.ms_leer($1)', [adm2])).ok, 'la del admin no vence por inactividad');
 assert.ok((await f('public.ms_leer($1)', [nin2])).ok, 'la del niño sigue');
 await comoDueno("update public.ms_sesion set usada = now() - interval '31 days'");
 assert.equal((await f('public.ms_leer($1)', [nin2])).error, 'sesion');
+assert.ok((await f('public.ms_leer($1)', [adm2])).ok, 'la del admin sigue tras 31 días sin uso');
+await f('public.ms_entrar($1,$2,$3)', [d2, jul.id, '4321']);   // crear otra sesión limpia las viejas de niños, no la del admin
+assert.ok((await f('public.ms_leer($1)', [adm2])).ok);
 const adm3 = (await f('public.ms_entrar($1,$2,$3)', [d2, 'admin', '135790'])).token;
-await comoDueno("update public.ms_sesion set creada = now() - interval '13 hours'");
-assert.equal((await f('public.ms_leer($1)', [adm3])).error, 'sesion', 'admin vence a las 12 h');
+await comoDueno("update public.ms_sesion set creada = now() - interval '400 days'");
+assert.ok((await f('public.ms_leer($1)', [adm3])).ok, 'la del admin no tiene máximo');
 
 // --- salir y cerrar todo
 const a4 = (await f('public.ms_entrar($1,$2,$3)', [d2, 'admin', '135790'])).token;

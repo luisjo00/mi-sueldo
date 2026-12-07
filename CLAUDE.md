@@ -37,7 +37,9 @@ enseñe finanzas: diezmo, ahorro, metas, interés y retiros. Cada niño entra co
 ## Seguridad
 
 - Nadie lee las tablas: RLS sin permisos; la app (rol `anon`) solo ejecuta las funciones con `grant` al final del SQL.
-- Dispositivo nuevo → código de familia → PIN → token de sesión (admin: 30 min sin uso, 12 h máximo; niño: 30 días).
+- Dispositivo nuevo → código de familia → PIN → token de sesión guardado en el dispositivo. La del admin **no vence sola**
+  (lo pidió él el 6-dic-2026; antes eran 30 min); se cierra con Salir, cambio de PIN/código o "cerrar en los demás".
+  La de un niño vence a los 30 días sin uso.
 - PIN del administrador de 6 números; de los niños, 4 a 6. Bloqueo progresivo: 15 min, 1 h, 4 h.
 - Fotos: solo con la cámara en vivo (`getUserMedia`, sin selector de archivos); el servidor pone fecha y hora;
   se borran a los 14 días, la calificación queda. Copia diaria de los datos en `ms_historial` (90 días).

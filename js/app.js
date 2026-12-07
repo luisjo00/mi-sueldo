@@ -56,18 +56,9 @@
     cargarEvid();
   }
 
-  // El administrador sale solo tras 10 minutos sin tocar la app.
-  const MINUTOS_INACTIVO = 10;
-  let ultimoToque = Date.now();
-  function tocar() { ultimoToque = Date.now(); }
-  function revisarInactividad() {
-    if (ui.sesion && ui.sesion.rol === 'admin' && Date.now() - ultimoToque > MINUTOS_INACTIVO * 60000) {
-      acciones.salir();
-      aviso('Saliste por inactividad. Vuelve a entrar con tu PIN.');
-    }
-  }
-  ['pointerdown', 'keydown'].forEach((e) => document.addEventListener(e, tocar, true));
-  setInterval(revisarInactividad, 30000);
+  // La sesión del administrador ya no se cierra por inactividad (decisión del administrador, 6-dic-2026).
+  function tocar() {}
+  function revisarInactividad() {}
 
   // Un niño cambia algo de su cuenta. La pantalla ya muestra el cambio; al responder el servidor se
   // toma su versión (solo cuando no quedan envíos en camino, para no pisar toques más recientes).

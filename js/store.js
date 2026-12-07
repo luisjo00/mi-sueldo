@@ -2,8 +2,8 @@
 //
 // En este dispositivo se guardan dos cosas, nunca un PIN:
 //   * el token del dispositivo de confianza (se obtiene una vez, con el código de familia);
-//   * el token de la sesión abierta: el del administrador solo dura mientras la pestaña esté abierta
-//     (sessionStorage); el de un niño se conserva (localStorage) para que no escriba su PIN cada vez.
+//   * el token de la sesión abierta (localStorage): se conserva al cerrar la app, para no escribir
+//     el PIN cada vez. La del administrador no vence sola; la de un niño, a los 30 días sin uso.
 (function () {
   'use strict';
 
@@ -35,7 +35,7 @@
     token = nuevoToken; rol = nuevoToken ? nuevoRol : null;
     sessionStorage.removeItem(CLAVE_SESION);
     localStorage.removeItem(CLAVE_SESION);
-    if (nuevoToken) (nuevoRol === 'admin' ? sessionStorage : localStorage).setItem(CLAVE_SESION, nuevoToken);
+    if (nuevoToken) localStorage.setItem(CLAVE_SESION, nuevoToken);
   }
 
   // Datos con los que arranca una instalación nueva: semilla.json si existe (no se publica).
